@@ -1,12 +1,7 @@
 import {
   displayAddress,
   normalizeAddress,
-  pageLabel,
 } from "./browser-model.mjs";
-import {
-  browserSurfaceInsets,
-  browserSurfaceInsetsSignature,
-} from "./browser-surface.mjs";
 
 const runtime = globalThis.penkra;
 if (!runtime?.browser)
@@ -16,9 +11,7 @@ const root = document.querySelector("#app");
 let state = {
   version: 0,
   open: false,
-  activePageId: null,
-  pages: [],
-  extensionActions: [],
+  page: null,
   lastError: null,
 };
 let findOpen = false;
@@ -26,11 +19,10 @@ let moreOpen = false;
 let findResult = { activeMatchOrdinal: 0, matches: 0 };
 let addressDraft = "";
 let findDraft = "";
-let resizeObserver;
-let lastSurfaceLayoutSignature;
+let toolbarResizeObserver;
+let lastToolbarHeight = -1;
 
-const activePage = () =>
-  state.pages.find((page) => page.id === state.activePageId) ?? null;
+const activePage = () => state.page;
 const escapeHtml = (value) =>
   String(value).replace(
     /[&<>"']/g,
@@ -54,33 +46,16 @@ function render() {
   const focusedFind = document.activeElement?.id === "find-input";
   if (!focusedAddress)
     addressDraft = displayAddress(page?.url ?? "about:blank");
-  const tabs = state.pages
-    .map(
-      (candidate) => `
-    <button class="page-tab ${candidate.id === state.activePageId ? "active" : ""}" data-page="${candidate.id}" title="${escapeHtml(candidate.title || candidate.url)}">
-      ${candidate.faviconUrl ? `<img class="favicon" src="${escapeHtml(candidate.faviconUrl)}" alt="" />` : `<span class="fallback">◎</span>`}
-      <span class="label">${escapeHtml(pageLabel(candidate))}</span>
-      <span class="close" data-close-page="${candidate.id}" role="button" aria-label="Close page">×</span>
-    </button>`,
-    )
-    .join("");
-  const extensionActions = (state.extensionActions ?? [])
-    .map(
-      (action) => `<button class="extension-action" data-extension-action="${escapeHtml(action.id)}" aria-label="${escapeHtml(action.name)}" title="${escapeHtml(action.name)}">
-        ${action.iconDataUrl ? `<img src="${escapeHtml(action.iconDataUrl)}" alt="" />` : `<span>◐</span>`}
-      </button>`,
-    )
-    .join("");
   root.innerHTML = `<div class="browser">
-    <nav class="page-tabs" aria-label="Pages"><div class="page-tabs-pages">${tabs}<button class="new-page" data-action="new" aria-label="New page" title="New page">＋</button></div><div class="extension-actions">${extensionActions}</div></nav>
-    <header class="app-bar">
+    <header class="app-bar" id="browser-toolbar">
+      ${iconButton("new", "New tab", "＋")}
       ${iconButton("back", "Back", "‹", !page?.canGoBack)}
       ${iconButton("forward", "Forward", "›", !page?.canGoForward)}
       ${iconButton("reload", page?.isLoading ? "Stop" : "Reload", page?.isLoading ? "×" : "↻", !page)}
       <form class="address-form" id="address-form"><input class="address" id="address" value="${escapeHtml(addressDraft)}" placeholder="Enter a URL or search" autocomplete="off" spellcheck="false" /></form>
       ${iconButton("find", "Find in page", "⌕", !page || page.url === "about:blank")}
       ${iconButton("more", "More", "⋮", false)}
-      ${moreOpen ? `<div class="more-menu" role="menu"><button type="button" data-action="new" role="menuitem">New page</button><button type="button" data-action="find" role="menuitem" ${!page || page.url === "about:blank" ? "disabled" : ""}>Find in page</button></div>` : ""}
+      ${moreOpen ? `<div class="more-menu" role="menu"><button type="button" data-action="new" role="menuitem">New tab</button><button type="button" data-action="find" role="menuitem" ${!page || page.url === "about:blank" ? "disabled" : ""}>Find in page</button></div>` : ""}
       ${findOpen ? `<form class="find-popover" id="find-form"><input id="find-input" value="${escapeHtml(findDraft)}" placeholder="Find in page" autocomplete="off" /><span class="find-count">${findResult.matches ? `${findResult.activeMatchOrdinal}/${findResult.matches}` : "0/0"}</span><button class="icon-button" type="button" data-action="find-prev">‹</button><button class="icon-button" type="button" data-action="find-next">›</button><button class="icon-button" type="button" data-action="find-close">×</button></form>` : ""}
     </header>
     <main class="viewport" id="viewport">
@@ -90,7 +65,7 @@ function render() {
     </main>
   </div>`;
   bindEvents();
-  observeViewport();
+  observeToolbar();
   if (focusedAddress) {
     const input = document.querySelector("#address");
     input?.focus();
@@ -99,30 +74,18 @@ function render() {
   if (focusedFind) document.querySelector("#find-input")?.focus();
 }
 
-function observeViewport() {
-  resizeObserver?.disconnect();
-  const viewport = document.querySelector("#viewport");
+function observeToolbar() {
+  toolbarResizeObserver?.disconnect();
+  const toolbar = document.querySelector("#browser-toolbar");
   const sync = () => {
-    const page = activePage();
-    if (!viewport || !page || page.url === "about:blank" || page.lastError) {
-      publishSurfaceLayout(null);
-      return;
-    }
-    const bounds = viewport.getBoundingClientRect();
-    publishSurfaceLayout(
-      browserSurfaceInsets(bounds, window.innerWidth, window.innerHeight),
-    );
+    const height = toolbar ? Math.round(toolbar.getBoundingClientRect().height) : 0;
+    if (height === lastToolbarHeight) return;
+    lastToolbarHeight = height;
+    void runtime.browser.setToolbarHeight(height);
   };
-  resizeObserver = new ResizeObserver(sync);
-  if (viewport) resizeObserver.observe(viewport);
+  toolbarResizeObserver = new ResizeObserver(sync);
+  if (toolbar) toolbarResizeObserver.observe(toolbar);
   requestAnimationFrame(sync);
-}
-
-function publishSurfaceLayout(insets) {
-  const signature = browserSurfaceInsetsSignature(insets);
-  if (signature === lastSurfaceLayoutSignature) return;
-  lastSurfaceLayoutSignature = signature;
-  void runtime.browser.setSurfaceLayout(insets);
 }
 
 async function run(action, data) {
@@ -134,7 +97,7 @@ async function run(action, data) {
   }
   if (action === "new") {
     moreOpen = false;
-    await runtime.browser.newPage({ activate: true });
+    await runtime.tab.openSibling({ route: "/", state: { url: "about:blank" } });
   }
   if (action === "back" && page) await runtime.browser.back(page.id);
   if (action === "forward" && page) await runtime.browser.forward(page.id);
@@ -163,11 +126,6 @@ async function run(action, data) {
     });
     render();
   }
-  if (action === "select") await runtime.browser.selectPage(data);
-  if (action === "close") await runtime.browser.closePage(data);
-  if (action === "extension" && page) {
-    await runtime.browser.openExtensionAction({ extensionId: data, pageId: page.id });
-  }
 }
 
 function bindEvents() {
@@ -176,23 +134,6 @@ function bindEvents() {
     .forEach((button) =>
       button.addEventListener("click", () => void run(button.dataset.action)),
     );
-  root.querySelectorAll("[data-page]").forEach((button) =>
-    button.addEventListener("click", (event) => {
-      if (event.target.closest("[data-close-page]")) return;
-      void run("select", button.dataset.page);
-    }),
-  );
-  root.querySelectorAll("[data-close-page]").forEach((button) =>
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      void run("close", button.dataset.closePage);
-    }),
-  );
-  root.querySelectorAll("[data-extension-action]").forEach((button) =>
-    button.addEventListener("click", () =>
-      void run("extension", button.dataset.extensionAction),
-    ),
-  );
   document.querySelector("#address")?.addEventListener("input", (event) => {
     addressDraft = event.target.value;
   });
@@ -226,22 +167,6 @@ runtime.browser.onState((next) => {
   state = next;
   render();
 });
-runtime.tab.handle("pages.open", async (input) =>
-  runtime.browser.open(normalizeAddress(input.url)),
-);
-runtime.tab.handle("pages.state", async () => runtime.browser.getState());
-runtime.tab.handle("pages.navigate", async (input) =>
-  runtime.browser.navigate({
-    url: normalizeAddress(input.url),
-    ...(input.pageId ? { pageId: input.pageId } : {}),
-  }),
-);
-runtime.tab.handle("pages.evaluate", async (input) =>
-  runtime.browser.evaluate(input),
-);
-runtime.tab.handle("pages.close", async (input) =>
-  runtime.browser.closePage(input.pageId),
-);
 runtime.tab.onNavigate(async ({ state: navigationState }) => {
   if (navigationState?.url)
     await runtime.browser.open(normalizeAddress(navigationState.url));
