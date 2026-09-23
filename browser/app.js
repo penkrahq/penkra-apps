@@ -15,11 +15,7 @@ let state = {
   page: null,
   lastError: null,
 };
-let findOpen = false;
-let moreOpen = false;
-let findResult = { activeMatchOrdinal: 0, matches: 0 };
 let addressDraft = "";
-let findDraft = "";
 let extensionActions = [];
 let toolbarResizeObserver;
 let toolbarMeasureFrame = 0;
@@ -58,7 +54,6 @@ function render() {
   const page = activePage();
   syncTabPresentation(page);
   const focusedAddress = document.activeElement?.id === "address";
-  const focusedFind = document.activeElement?.id === "find-input";
   if (!focusedAddress)
     addressDraft = displayAddress(page?.url ?? "about:blank");
   const extensionButtons = extensionActions.map((action) =>
@@ -72,10 +67,6 @@ function render() {
       <form class="address-form" id="address-form"><input class="address" id="address" value="${escapeHtml(addressDraft)}" placeholder="Enter a URL or search" autocomplete="off" spellcheck="false" /></form>
       ${iconButton("new", "New tab", "＋")}
       <div class="extension-actions">${extensionButtons}</div>
-      ${iconButton("find", "Find in page", "⌕", !page || page.url === "about:blank")}
-      ${iconButton("more", "More", "⋮", false)}
-      ${moreOpen ? `<div class="more-menu" role="menu"><button type="button" data-action="new" role="menuitem">New tab</button><button type="button" data-action="find" role="menuitem" ${!page || page.url === "about:blank" ? "disabled" : ""}>Find in page</button></div>` : ""}
-      ${findOpen ? `<form class="find-popover" id="find-form"><input id="find-input" value="${escapeHtml(findDraft)}" placeholder="Find in page" autocomplete="off" /><span class="find-count">${findResult.matches ? `${findResult.activeMatchOrdinal}/${findResult.matches}` : "0/0"}</span><button class="icon-button" type="button" data-action="find-prev">‹</button><button class="icon-button" type="button" data-action="find-next">›</button><button class="icon-button" type="button" data-action="find-close">×</button></form>` : ""}
     </header>
     <main class="viewport" id="viewport">
       ${page?.isLoading ? '<div class="loading-line"></div>' : ""}
@@ -90,7 +81,6 @@ function render() {
     input?.focus();
     input?.setSelectionRange(addressDraft.length, addressDraft.length);
   }
-  if (focusedFind) document.querySelector("#find-input")?.focus();
 }
 
 function observeToolbar() {
@@ -112,13 +102,7 @@ function observeToolbar() {
 
 async function run(action, data) {
   const page = activePage();
-  if (action === "more") {
-    moreOpen = !moreOpen;
-    render();
-    return;
-  }
   if (action === "new") {
-    moreOpen = false;
     await runtime.tab.openSibling({ route: "/", state: { url: "about:blank" } });
   }
   if (action === "back" && page) await runtime.browser.back(page.id);
@@ -127,27 +111,6 @@ async function run(action, data) {
     await (page.isLoading
       ? runtime.browser.stop(page.id)
       : runtime.browser.reload(page.id));
-  if (action === "find") {
-    moreOpen = false;
-    findOpen = true;
-    render();
-    requestAnimationFrame(() => document.querySelector("#find-input")?.focus());
-  }
-  if (action === "find-close") {
-    findOpen = false;
-    findDraft = "";
-    findResult = { activeMatchOrdinal: 0, matches: 0 };
-    if (page) await runtime.browser.stopFind(page.id);
-    render();
-  }
-  if ((action === "find-next" || action === "find-prev") && page && findDraft) {
-    findResult = await runtime.browser.find({
-      pageId: page.id,
-      text: findDraft,
-      action: action === "find-next" ? "next" : "previous",
-    });
-    render();
-  }
   if (action === "extension" && page)
     await runtime.browser.openExtensionAction({ extensionId: data, pageId: page.id });
 }
@@ -176,20 +139,6 @@ function bindEvents() {
         ? runtime.browser.navigate({ pageId: page.id, url })
         : runtime.browser.open(url));
     });
-  document.querySelector("#find-input")?.addEventListener("input", (event) => {
-    findDraft = event.target.value;
-  });
-  document.querySelector("#find-form")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const page = activePage();
-    if (page && findDraft)
-      void runtime.browser
-        .find({ pageId: page.id, text: findDraft, action: "search" })
-        .then((result) => {
-          findResult = result;
-          render();
-        });
-  });
 }
 
 runtime.browser.onState((next) => {

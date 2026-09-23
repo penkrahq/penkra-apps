@@ -31,13 +31,6 @@ button { border: 0; }
 .address-form { flex: 1; min-width: 80px; margin: 0 5px; }
 .address { width: 100%; height: 28px; padding: 0 11px; outline: 0; border: 0; border-radius: 7px; background: var(--control); color: var(--text); font-size: 12px; }
 .address:focus { background: var(--hover); }
-.find-popover { position: absolute; z-index: 5; right: 38px; top: 39px; width: 260px; height: 38px; padding: 5px; display: flex; gap: 3px; align-items: center; border: 1px solid var(--border); background: var(--panel); box-shadow: 0 10px 28px #0007; }
-.find-popover input { min-width: 0; flex: 1; height: 27px; padding: 0 8px; border: 0; outline: 0; border-radius: 6px; background: var(--control); font-size: 11px; }
-.find-count { min-width: 34px; color: var(--tertiary); font-size: 10px; text-align: center; }
-.more-menu { position: absolute; z-index: 6; right: 8px; top: 39px; width: 142px; padding: 5px; display: grid; gap: 2px; border: 1px solid var(--border); background: var(--panel); box-shadow: 0 10px 28px #0007; }
-.more-menu button { height: 30px; padding: 0 9px; border-radius: 6px; background: transparent; color: var(--text); text-align: left; font-size: 11px; }
-.more-menu button:hover:not(:disabled) { background: var(--hover); }
-.more-menu button:disabled { color: var(--tertiary); opacity: .55; }
 .viewport { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--canvas); }
 .start, .status { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; color: var(--muted); }
 .start .app-logo { width: 52px; height: 52px; }
