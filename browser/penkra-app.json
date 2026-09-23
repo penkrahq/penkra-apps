@@ -3,17 +3,39 @@
   "slug": "browser",
   "name": "Browser",
   "summary": "Browse the web in an isolated page that agents and people can use together.",
-  "version": "0.2.7",
+  "version": "0.2.13",
   "compatibility": { "penkra": ">=0.11.11" },
   "icons": [
     { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }
   ],
-  "entrypoints": { "tab": "app.html" },
+  "entrypoints": { "tab": "app.html", "controller": "operations.js" },
   "permissions": [
     {
       "name": "browser-session",
       "required": true,
       "reason": "Browser uses Penkra's isolated hosted pages for navigation and automation."
+    }
+  ],
+  "operations": [
+    {
+      "key": "tab.open",
+      "handler": "tab.open",
+      "summary": "Open an HTTP(S) URL in a Browser tab.",
+      "input": {
+        "type": "object",
+        "properties": { "url": { "type": "string", "minLength": 1 } },
+        "required": ["url"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": { "tabId": { "type": "string", "minLength": 1 } },
+        "required": ["tabId"],
+        "additionalProperties": false
+      },
+      "examples": [
+        { "name": "Open a web page", "input": { "url": "https://example.com" } }
+      ]
     }
   ],
   "contributions": {

@@ -1,6 +1,7 @@
 import {
   displayAddress,
   normalizeAddress,
+  pageLabel,
 } from "./browser-model.mjs";
 
 const runtime = globalThis.penkra;
@@ -19,8 +20,21 @@ let moreOpen = false;
 let findResult = { activeMatchOrdinal: 0, matches: 0 };
 let addressDraft = "";
 let findDraft = "";
+let extensionActions = [];
 let toolbarResizeObserver;
+let toolbarMeasureFrame = 0;
 let lastToolbarHeight = -1;
+let presentationKey = null;
+
+function syncTabPresentation(page) {
+  const key = page && page.url !== "about:blank" ? `${page.id}\u0000${pageLabel(page)}` : "";
+  if (key === presentationKey) return;
+  presentationKey = key;
+  void (key
+    ? runtime.tab.setPresentation({ title: pageLabel(page), icon: "hosted-page" })
+    : runtime.tab.resetPresentation()
+  ).catch((error) => console.warn("Browser tab presentation could not update.", error));
+}
 
 const activePage = () => state.page;
 const escapeHtml = (value) =>
@@ -42,17 +56,22 @@ function iconButton(action, label, symbol, disabled = false) {
 
 function render() {
   const page = activePage();
+  syncTabPresentation(page);
   const focusedAddress = document.activeElement?.id === "address";
   const focusedFind = document.activeElement?.id === "find-input";
   if (!focusedAddress)
     addressDraft = displayAddress(page?.url ?? "about:blank");
+  const extensionButtons = extensionActions.map((action) =>
+    `<button class="extension-action" data-extension-action="${escapeHtml(action.id)}" aria-label="${escapeHtml(action.name)}" title="${escapeHtml(action.name)}" ${!page ? "disabled" : ""}>${action.iconDataUrl ? `<img src="${escapeHtml(action.iconDataUrl)}" alt="" />` : "◐"}</button>`,
+  ).join("");
   root.innerHTML = `<div class="browser">
     <header class="app-bar" id="browser-toolbar">
-      ${iconButton("new", "New tab", "＋")}
       ${iconButton("back", "Back", "‹", !page?.canGoBack)}
       ${iconButton("forward", "Forward", "›", !page?.canGoForward)}
       ${iconButton("reload", page?.isLoading ? "Stop" : "Reload", page?.isLoading ? "×" : "↻", !page)}
       <form class="address-form" id="address-form"><input class="address" id="address" value="${escapeHtml(addressDraft)}" placeholder="Enter a URL or search" autocomplete="off" spellcheck="false" /></form>
+      ${iconButton("new", "New tab", "＋")}
+      <div class="extension-actions">${extensionButtons}</div>
       ${iconButton("find", "Find in page", "⌕", !page || page.url === "about:blank")}
       ${iconButton("more", "More", "⋮", false)}
       ${moreOpen ? `<div class="more-menu" role="menu"><button type="button" data-action="new" role="menuitem">New tab</button><button type="button" data-action="find" role="menuitem" ${!page || page.url === "about:blank" ? "disabled" : ""}>Find in page</button></div>` : ""}
@@ -76,16 +95,19 @@ function render() {
 
 function observeToolbar() {
   toolbarResizeObserver?.disconnect();
+  cancelAnimationFrame(toolbarMeasureFrame);
   const toolbar = document.querySelector("#browser-toolbar");
   const sync = () => {
-    const height = toolbar ? Math.round(toolbar.getBoundingClientRect().height) : 0;
+    if (!toolbar?.isConnected || !root.contains(toolbar)) return;
+    const height = Math.round(toolbar.getBoundingClientRect().height);
+    if (height <= 0) return;
     if (height === lastToolbarHeight) return;
     lastToolbarHeight = height;
     void runtime.browser.setToolbarHeight(height);
   };
   toolbarResizeObserver = new ResizeObserver(sync);
   if (toolbar) toolbarResizeObserver.observe(toolbar);
-  requestAnimationFrame(sync);
+  toolbarMeasureFrame = requestAnimationFrame(sync);
 }
 
 async function run(action, data) {
@@ -126,6 +148,8 @@ async function run(action, data) {
     });
     render();
   }
+  if (action === "extension" && page)
+    await runtime.browser.openExtensionAction({ extensionId: data, pageId: page.id });
 }
 
 function bindEvents() {
@@ -134,6 +158,11 @@ function bindEvents() {
     .forEach((button) =>
       button.addEventListener("click", () => void run(button.dataset.action)),
     );
+  root.querySelectorAll("[data-extension-action]").forEach((button) =>
+    button.addEventListener("click", () =>
+      void run("extension", button.dataset.extensionAction),
+    ),
+  );
   document.querySelector("#address")?.addEventListener("input", (event) => {
     addressDraft = event.target.value;
   });
@@ -174,3 +203,9 @@ runtime.tab.onNavigate(async ({ state: navigationState }) => {
 
 state = await runtime.browser.open();
 render();
+void runtime.browser.listExtensionActions()
+  .then((actions) => {
+    extensionActions = actions;
+    render();
+  })
+  .catch((error) => console.warn("Browser extension actions could not load.", error));

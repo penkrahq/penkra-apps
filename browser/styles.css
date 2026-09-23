@@ -19,6 +19,11 @@ html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 button, input { font: inherit; color: inherit; }
 button { border: 0; }
 .browser { height: 100%; display: grid; grid-template-rows: 46px minmax(0, 1fr); background: var(--canvas); }
+.extension-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.extension-action { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; background: transparent; color: var(--muted); }
+.extension-action:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.extension-action:disabled { opacity: .32; }
+.extension-action img { width: 19px; height: 19px; object-fit: contain; }
 .app-bar { position: relative; min-width: 0; display: flex; align-items: center; gap: 3px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .icon-button { width: 28px; height: 28px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 7px; background: transparent; color: var(--muted); font-size: 16px; }
 .icon-button:hover:not(:disabled) { background: var(--hover); color: var(--text); }

@@ -5,8 +5,9 @@ runtime and public scoped-browser-session service.
 
 Reserved canonical App ID: `com.penkra.browser`.
 
-Browser owns its complete page-tab strip and App Bar. Penkra owns only the
-trusted panel-tab chrome and the isolated native page renderer below Browser's bar.
+Each Browser App tab owns one hosted page. Browser owns its App Bar, while Penkra owns the trusted
+panel-tab chrome and the isolated native page renderer below Browser's bar. Opening another page
+creates a sibling Browser App tab.
 
 Browser is an ordinary App. Navigation, downloads, file handoff, networking, and
 external opening use public web or Penkra permission contracts rather than a private

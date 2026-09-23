@@ -1,6 +1,7 @@
 # Design
 
-`browser.pen` is the authoritative design source for the Browser App.
+The approved Browser design lives in Penkra Canvas and is the authoritative design source.
+Files retained in this directory are historical references only.
 
-The file will contain Browser-specific foundations, components, states, flows, and
-host-integration previews. Platform chrome remains authoritative in `penkra/penkra.pen`.
+Browser-specific foundations, components, states, flows, and host-integration previews belong in
+Canvas. The approved Penkra host design in Canvas remains authoritative for platform chrome.
