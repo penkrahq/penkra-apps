@@ -49,27 +49,30 @@ runtime.controller.handle("explorer.parent", async ({ rootPath }) => {
   return { path: parent, name: Path.basename(parent) || parent, childName: Path.basename(path) };
 });
 
-runtime.controller.handle("explorer.stat", async ({ rootPath, relativePath }) =>
-  entry(rootPath, await resolveExisting(rootPath, relativePath)),
-);
+runtime.controller.handle("explorer.stat", async ({ rootPath, relativePath }) => {
+  const root = await resolveRoot(rootPath);
+  return entry(root, resolveRelative(root, relativePath));
+});
 
-runtime.controller.handle("explorer.resolvePath", ({ rootPath, relativePath }) =>
-  resolveExisting(rootPath, relativePath),
-);
+runtime.controller.handle("explorer.resolvePath", async ({ rootPath, relativePath }) => {
+  const root = await resolveRoot(rootPath);
+  return resolveExisting(root, relativePath);
+});
 
 runtime.controller.handle("explorer.listDirectory", async ({ rootPath, relativePath }) => {
-  const path = await resolveExisting(rootPath, relativePath);
+  const root = await resolveRoot(rootPath);
+  const path = await resolveExisting(root, relativePath);
   const entries = await FS.promises.readdir(path, { withFileTypes: true });
   return Promise.all(
     entries.map(async (item) => {
       const entryPath = Path.join(path, item.name);
       try {
-        return await entry(rootPath, entryPath);
+        return await entry(root, entryPath);
       } catch (error) {
         return {
           kind: "unavailable",
           name: item.name,
-          relativePath: Path.relative(rootPath, entryPath).split(Path.sep).join("/"),
+          relativePath: Path.relative(root, entryPath).split(Path.sep).join("/"),
           error: error.message,
         };
       }
@@ -80,7 +83,8 @@ runtime.controller.handle("explorer.listDirectory", async ({ rootPath, relativeP
 runtime.controller.handle(
   "explorer.readBinary",
   async ({ rootPath, relativePath, offset, length }) => {
-    const path = await resolveExisting(rootPath, relativePath);
+    const root = await resolveRoot(rootPath);
+    const path = await resolveExisting(root, relativePath);
     const stats = await FS.promises.stat(path);
     if (!stats.isFile()) throw new Error("The selected Explorer entry is not a file.");
     if (stats.size > MAX_PREVIEW_BYTES) throw new Error("Preview exceeds Explorer's 64 MiB limit.");
@@ -115,18 +119,21 @@ runtime.controller.handle("explorer.writeText", async ({ rootPath, relativePath,
   if (Buffer.byteLength(source) > MAX_TEXT_WRITE_BYTES) {
     throw new Error("Text file exceeds the 16 MiB limit.");
   }
-  await FS.promises.writeFile(await resolveWritable(rootPath, relativePath), source, "utf8");
+  const root = await resolveRoot(rootPath);
+  await FS.promises.writeFile(await resolveWritable(root, relativePath), source, "utf8");
 });
 
 runtime.controller.handle("explorer.createDirectory", async ({ rootPath, relativePath }) => {
-  const path = await resolveWritable(rootPath, relativePath);
+  const root = await resolveRoot(rootPath);
+  const path = await resolveWritable(root, relativePath);
   await FS.promises.mkdir(path);
-  return entry(rootPath, path);
+  return entry(root, path);
 });
 
 runtime.controller.handle("explorer.watch", async ({ rootPath, relativePath }, context) => {
   context.signal.throwIfAborted();
-  const path = await resolveExisting(rootPath, relativePath);
+  const root = await resolveRoot(rootPath);
+  const path = await resolveExisting(root, relativePath);
   context.signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -177,8 +184,11 @@ function resolveRelative(root, relativePath) {
   return requireInsideRoot(root, Path.resolve(root, relativePath));
 }
 
-async function resolveWritable(rootPath, relativePath) {
-  const root = await FS.promises.realpath(requireAbsolutePath(rootPath));
+function resolveRoot(rootPath) {
+  return FS.promises.realpath(requireAbsolutePath(rootPath));
+}
+
+async function resolveWritable(root, relativePath) {
   const candidate = resolveRelative(root, relativePath);
   const parent = requireInsideRoot(root, await FS.promises.realpath(Path.dirname(candidate)));
   try {
@@ -191,17 +201,18 @@ async function resolveWritable(rootPath, relativePath) {
   return requireInsideRoot(root, await FS.promises.realpath(candidate));
 }
 
-async function resolveExisting(rootPath, relativePath) {
-  const root = await FS.promises.realpath(requireAbsolutePath(rootPath));
+async function resolveExisting(root, relativePath) {
   return requireInsideRoot(root, await FS.promises.realpath(resolveRelative(root, relativePath)));
 }
 
-async function entry(rootPath, path) {
-  const stats = await FS.promises.lstat(path);
+async function entry(root, path) {
+  const linkStats = await FS.promises.lstat(path);
+  const target = await resolveExisting(root, Path.relative(root, path));
+  const stats = linkStats.isSymbolicLink() ? await FS.promises.stat(target) : linkStats;
   return {
     kind: stats.isDirectory() ? "directory" : "file",
     name: Path.basename(path),
-    relativePath: Path.relative(rootPath, path).split(Path.sep).join("/"),
+    relativePath: Path.relative(root, path).split(Path.sep).join("/"),
     size: stats.size,
     modifiedAt: stats.mtime.toISOString(),
   };

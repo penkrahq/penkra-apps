@@ -138,6 +138,7 @@ test("lists unreadable entries rather than dropping them and uses lstat", async 
     "unreadable.txt",
     "visible.txt",
   ]);
+  assert.equal(entries.find((entry) => entry.name === "dangling").kind, "unavailable");
   assert.deepEqual(
     entries.find((entry) => entry.name === "unreadable.txt"),
     {
@@ -227,4 +228,62 @@ test("binary and text writes enforce named byte limits", async (t) => {
     }),
   );
   assert.equal(await FS.readFile(Path.join(rootPath, "file"), "utf8"), "abc");
+});
+
+test("a root under a symlinked parent preserves usable relative paths", async (t) => {
+  const root = await withRoot(t);
+  const parent = await withRoot(t);
+  await FS.symlink(root, Path.join(parent, "alias"));
+  await FS.mkdir(Path.join(root, "directory"));
+  await FS.writeFile(Path.join(root, "directory", "file"), "contents");
+  const rootPath = Path.join(parent, "alias", "directory");
+  const entries = await controllerHandlers.get("explorer.listDirectory")({
+    rootPath,
+    relativePath: "",
+  });
+  assert.deepEqual(
+    entries.map((entry) => entry.relativePath),
+    ["file"],
+  );
+  const entry = await controllerHandlers.get("explorer.stat")({
+    rootPath,
+    relativePath: entries[0].relativePath,
+  });
+  assert.equal(entry.relativePath, "file");
+  const read = await controllerHandlers.get("explorer.readBinary")({
+    rootPath,
+    relativePath: entry.relativePath,
+    offset: 0,
+    length: 8,
+  });
+  assert.equal(Buffer.from(read.base64, "base64").toString(), "contents");
+});
+
+test("in-root symlinks use target metadata; dangling and escaping links are unavailable", async (t) => {
+  const rootPath = await withRoot(t);
+  const outside = await withRoot(t);
+  await FS.mkdir(Path.join(rootPath, "directory"));
+  await FS.writeFile(Path.join(rootPath, "file"), "contents");
+  await FS.symlink("directory", Path.join(rootPath, "directory-link"));
+  await FS.symlink("file", Path.join(rootPath, "file-link"));
+  await FS.symlink("absent", Path.join(rootPath, "dangling"));
+  await FS.symlink(outside, Path.join(rootPath, "escaping"));
+  const entries = await controllerHandlers.get("explorer.listDirectory")({
+    rootPath,
+    relativePath: "",
+  });
+  const directory = entries.find((entry) => entry.name === "directory-link");
+  assert.equal(directory.kind, "directory");
+  assert.equal(directory.relativePath, "directory-link");
+  assert.equal(directory.size, (await FS.stat(Path.join(rootPath, "directory"))).size);
+  const file = entries.find((entry) => entry.name === "file-link");
+  assert.equal(file.kind, "file");
+  assert.equal(file.size, 8);
+  assert.equal(file.modifiedAt, (await FS.stat(Path.join(rootPath, "file"))).mtime.toISOString());
+  for (const name of ["dangling", "escaping"]) {
+    const entry = entries.find((entry) => entry.name === name);
+    assert.equal(entry.kind, "unavailable");
+    assert.equal(typeof entry.error, "string");
+    assert.ok(entry.error.length > 0);
+  }
 });
