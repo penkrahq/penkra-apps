@@ -12,15 +12,21 @@ if (!runtime?.operations || !runtime?.controller) {
 }
 
 export async function openResource(input, context) {
+  const sourcePath = await FS.promises.realpath(requireAbsolutePath(input.path));
+  const stats = await FS.promises.stat(sourcePath);
+  if (!stats.isFile() && !stats.isDirectory()) {
+    throw new Error("Explorer can open only regular files and directories.");
+  }
+  const rootPath = stats.isDirectory() ? sourcePath : Path.dirname(sourcePath);
   const navigation = {
     route: "/open",
-    state: { id: input.handleId, kind: input.kind, name: input.name },
+    state: {
+      path: rootPath,
+      ...(stats.isFile() ? { selectedRelativePath: Path.basename(sourcePath) } : {}),
+    },
   };
-  if (context.tab) {
-    await context.tab.navigate(navigation);
-    return { tabId: context.tab.id };
-  }
-  const tab = await context.tabs.open(navigation);
+  const tab = context.tab ?? (await context.tabs.open({ route: "/" }));
+  await tab.invoke({ operation: "resources.open", input: navigation.state });
   return { tabId: tab.id };
 }
 

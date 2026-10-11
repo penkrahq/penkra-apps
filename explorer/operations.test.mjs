@@ -1,69 +1,130 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import * as FS from "node:fs/promises";
 import NodeFS from "node:fs";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import * as Path from "node:path";
+import test from "node:test";
 
 let registered;
 const controllerHandlers = new Map();
 globalThis.penkra = {
-  controller: {
-    handle(key, handler) {
-      controllerHandlers.set(key, handler);
-    },
-  },
   operations: {
     handle(key, handler) {
       registered = { key, handler };
     },
   },
+  controller: {
+    handle(key, handler) {
+      controllerHandlers.set(key, handler);
+    },
+  },
 };
 
 const { openResource } = await import("./operations.js");
+const manifest = JSON.parse(
+  await FS.readFile(new URL("./penkra-app.json", import.meta.url), "utf8"),
+);
+
+test("declares path delivery for the path-based resource operation", () => {
+  const handlers = manifest.contributions.handlers.filter(
+    (handler) => handler.operation === "resources.open",
+  );
+  assert.deepEqual(
+    handlers.map((handler) => [handler.intent, handler.input]),
+    [
+      ["open-file", "path"],
+      ["open-directory", "path"],
+    ],
+  );
+});
 
 test("registers the Explorer resource operation", () => {
   assert.equal(registered.key, "resources.open");
   assert.equal(registered.handler, openResource);
 });
 
-test("opens a new tab for a scoped handle", async () => {
+test("opens the parent of a path root and stops at the filesystem root", async () => {
+  const parent = controllerHandlers.get("explorer.parent");
+  const result = await parent({ rootPath: import.meta.dirname });
+  assert.deepEqual(result, {
+    path: Path.dirname(import.meta.dirname),
+    name: Path.basename(Path.dirname(import.meta.dirname)),
+    childName: Path.basename(import.meta.dirname),
+  });
+  assert.equal(await parent({ rootPath: Path.parse(import.meta.dirname).root }), null);
+  await assert.rejects(parent({ rootPath: "relative/folder" }));
+});
+
+test("resolves edited locations and roots file navigation at the parent folder", async () => {
+  const location = controllerHandlers.get("explorer.location");
+  const parent = Path.dirname(import.meta.dirname);
+  const result = await location({ rootPath: parent, path: "explorer/app.js" });
+  assert.equal(result.path, import.meta.dirname);
+  assert.equal(result.selectedRelativePath, "app.js");
+  const upward = await location({ rootPath: import.meta.dirname, path: ".." });
+  assert.equal(upward.path, parent);
+  assert.equal(upward.selectedRelativePath, undefined);
+  await assert.rejects(location({ rootPath: parent, path: "explorer/no-such-location" }));
+});
+
+test("opens a file through its parent directory and selects it", async () => {
   const opened = [];
+  const invoked = [];
   const result = await openResource(
-    { handleId: "handle-1", kind: "file", name: "README.md" },
+    { path: Path.join(import.meta.dirname, "app.js") },
     {
       tabs: {
         async open(input) {
           opened.push(input);
-          return { id: "tab-1" };
+          return {
+            id: "tab-1",
+            async invoke(request) {
+              invoked.push(request);
+            },
+          };
         },
       },
     },
   );
-  assert.deepEqual(opened, [
+  assert.deepEqual(opened, [{ route: "/" }]);
+  assert.deepEqual(invoked, [
     {
-      route: "/open",
-      state: { id: "handle-1", kind: "file", name: "README.md" },
+      operation: "resources.open",
+      input: { path: import.meta.dirname, selectedRelativePath: "app.js" },
     },
   ]);
   assert.deepEqual(result, { tabId: "tab-1" });
 });
 
-test("reuses an explicitly targeted Explorer tab", async () => {
-  const navigated = [];
+test("navigates the explicitly supplied Explorer tab", async () => {
+  const opened = [];
+  const invoked = [];
   const result = await openResource(
-    { handleId: "handle-2", kind: "directory", name: "docs" },
+    { path: import.meta.dirname },
     {
       tab: {
         id: "tab-2",
-        async navigate(input) {
-          navigated.push(input);
+        async invoke(request) {
+          invoked.push(request);
+        },
+      },
+      tabs: {
+        async open(input) {
+          opened.push(input);
+          return {
+            id: "tab-3",
+            async invoke(request) {
+              invoked.push(request);
+            },
+          };
         },
       },
     },
   );
-  assert.equal(navigated[0].state.id, "handle-2");
+  assert.deepEqual(opened, []);
+  assert.equal(invoked[0].input.path, import.meta.dirname);
+  assert.equal(invoked[0].operation, "resources.open");
   assert.deepEqual(result, { tabId: "tab-2" });
 });
 

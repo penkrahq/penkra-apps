@@ -3,25 +3,21 @@
   "slug": "explorer",
   "name": "Explorer",
   "summary": "Browse, search, preview, and manage files through scoped Penkra access.",
-  "version": "0.2.10",
+  "version": "0.2.14",
   "compatibility": { "penkra": ">=0.11.11" },
-  "icons": [
-    { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }
-  ],
+  "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }],
   "entrypoints": { "tab": "app.html", "controller": "operations.js" },
   "operations": [
     {
       "key": "resources.open",
-      "summary": "Open one host-minted file or directory handle in Explorer and return its tabId; use penkra open first when you have only a path, never a handle.",
+      "summary": "Open one local file or directory path in Explorer and return its tabId.",
       "instructionsPath": "operations/resources.open.md",
       "input": {
         "type": "object",
         "properties": {
-          "handleId": { "type": "string", "minLength": 1 },
-          "kind": { "enum": ["file", "directory"] },
-          "name": { "type": "string", "minLength": 1 }
+          "path": { "type": "string", "minLength": 1 }
         },
-        "required": ["handleId", "kind", "name"],
+        "required": ["path"],
         "additionalProperties": false
       },
       "output": {
@@ -30,7 +26,9 @@
         "required": ["tabId"],
         "additionalProperties": false
       },
-      "examples": [{ "name": "Open a host-approved project directory", "input": { "handleId": "handle_01HXYZ", "kind": "directory", "name": "Penkra" } }],
+      "examples": [
+        { "name": "Open a local project directory", "input": { "path": "/Users/example/Penkra" } }
+      ],
       "handler": "resources.open"
     }
   ],
@@ -39,6 +37,7 @@
       {
         "intent": "open-file",
         "operation": "resources.open",
+        "input": "path",
         "extensions": [
           ".bash",
           ".c",
@@ -65,9 +64,13 @@
           ".log",
           ".md",
           ".mdown",
+          ".mp4",
+          ".m4v",
+          ".mov",
           ".mjs",
           ".mts",
           ".pdf",
+          ".ogv",
           ".php",
           ".png",
           ".properties",
@@ -84,13 +87,14 @@
           ".tsx",
           ".txt",
           ".webp",
+          ".webm",
           ".xml",
           ".yaml",
           ".yml",
           ".zsh"
         ]
       },
-      { "intent": "open-directory", "operation": "resources.open" }
+      { "intent": "open-directory", "operation": "resources.open", "input": "path" }
     ]
   }
 }
