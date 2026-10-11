@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as FS from "node:fs/promises";
+import NodeFS from "node:fs";
+import { EventEmitter } from "node:events";
+import { tmpdir } from "node:os";
+import * as Path from "node:path";
 
 let registered;
+const controllerHandlers = new Map();
 globalThis.penkra = {
+  controller: {
+    handle(key, handler) {
+      controllerHandlers.set(key, handler);
+    },
+  },
   operations: {
     handle(key, handler) {
       registered = { key, handler };
@@ -54,4 +65,166 @@ test("reuses an explicitly targeted Explorer tab", async () => {
   );
   assert.equal(navigated[0].state.id, "handle-2");
   assert.deepEqual(result, { tabId: "tab-2" });
+});
+
+test("returns controller file chunks as JSON-safe base64", async () => {
+  const readBinary = controllerHandlers.get("explorer.readBinary");
+  const result = await readBinary({
+    rootPath: import.meta.dirname,
+    relativePath: "operations.test.mjs",
+    offset: 0,
+    length: 32,
+  });
+  assert.equal(typeof result.base64, "string");
+  assert.doesNotThrow(() => JSON.stringify(result));
+  assert.match(Buffer.from(result.base64, "base64").toString("utf8"), /^import assert/);
+});
+
+async function withRoot(t) {
+  const root = await FS.realpath(await FS.mkdtemp(Path.join(tmpdir(), "penkra-explorer-")));
+  t.after(() => FS.rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+test("rejects parent escapes and symlink escapes for reads and writes", async (t) => {
+  const rootPath = await withRoot(t);
+  const outside = await withRoot(t);
+  await FS.writeFile(Path.join(outside, "outside.txt"), "unchanged");
+  await FS.symlink(outside, Path.join(rootPath, "link"));
+  await FS.symlink(Path.join(outside, "missing.txt"), Path.join(rootPath, "dangling"));
+  for (const relativePath of ["../outside", "link/outside.txt"]) {
+    await assert.rejects(controllerHandlers.get("explorer.stat")({ rootPath, relativePath }));
+    await assert.rejects(
+      controllerHandlers.get("explorer.writeText")({ rootPath, relativePath, source: "changed" }),
+    );
+  }
+  await assert.rejects(
+    controllerHandlers.get("explorer.createDirectory")({ rootPath, relativePath: "link/new" }),
+  );
+  await assert.rejects(
+    controllerHandlers.get("explorer.writeText")({
+      rootPath,
+      relativePath: "dangling",
+      source: "changed",
+    }),
+  );
+  assert.equal(await FS.readFile(Path.join(outside, "outside.txt"), "utf8"), "unchanged");
+  await assert.rejects(FS.stat(Path.join(outside, "missing.txt")));
+  await controllerHandlers.get("explorer.writeText")({
+    rootPath,
+    relativePath: "new.txt",
+    source: "inside",
+  });
+  assert.equal(await FS.readFile(Path.join(rootPath, "new.txt"), "utf8"), "inside");
+});
+
+test("lists unreadable entries rather than dropping them and uses lstat", async (t) => {
+  const rootPath = await withRoot(t);
+  await FS.writeFile(Path.join(rootPath, "visible.txt"), "visible");
+  await FS.writeFile(Path.join(rootPath, "unreadable.txt"), "unreadable");
+  await FS.symlink("absent", Path.join(rootPath, "dangling"));
+  const lstat = NodeFS.promises.lstat;
+  t.mock.method(NodeFS.promises, "lstat", async (path) => {
+    if (path === Path.join(rootPath, "unreadable.txt"))
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return lstat(path);
+  });
+  const entries = await controllerHandlers.get("explorer.listDirectory")({
+    rootPath,
+    relativePath: "",
+  });
+  assert.deepEqual(entries.map((entry) => entry.name).sort(), [
+    "dangling",
+    "unreadable.txt",
+    "visible.txt",
+  ]);
+  assert.deepEqual(
+    entries.find((entry) => entry.name === "unreadable.txt"),
+    {
+      kind: "unavailable",
+      name: "unreadable.txt",
+      relativePath: "unreadable.txt",
+      error: "denied",
+    },
+  );
+});
+
+test("watch resolves on a write without advancing the fake clock", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rootPath = await withRoot(t);
+  const path = Path.join(rootPath, "watched.txt");
+  await FS.writeFile(path, "before");
+  const originalWatch = NodeFS.watch;
+  let ready;
+  const watching = new Promise((resolve) => {
+    ready = resolve;
+  });
+  t.mock.method(NodeFS, "watch", (...args) => {
+    const watcher = originalWatch(...args);
+    ready();
+    return watcher;
+  });
+  const controller = new AbortController();
+  const result = controllerHandlers.get("explorer.watch")(
+    { rootPath, relativePath: "watched.txt" },
+    { signal: controller.signal },
+  );
+  await watching;
+  await FS.writeFile(path, "after");
+  assert.deepEqual(await result, { changed: true });
+});
+
+test("watch abort and watcher error reject and close without timers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rootPath = await withRoot(t);
+  for (const reason of ["abort", "error"]) {
+    let ready;
+    const watching = new Promise((resolve) => {
+      ready = resolve;
+    });
+    const watcher = new EventEmitter();
+    let closes = 0;
+    watcher.close = () => {
+      closes += 1;
+    };
+    t.mock.method(NodeFS, "watch", () => {
+      ready();
+      return watcher;
+    });
+    const controller = new AbortController();
+    const result = controllerHandlers.get("explorer.watch")(
+      { rootPath, relativePath: "" },
+      { signal: controller.signal },
+    );
+    const error = new Error(reason);
+    const rejected = assert.rejects(result, (received) => received === error);
+    await watching;
+    if (reason === "abort") controller.abort(error);
+    else watcher.emit("error", error);
+    await rejected;
+    assert.equal(closes, 1);
+    t.mock.restoreAll();
+  }
+});
+
+test("binary and text writes enforce named byte limits", async (t) => {
+  const rootPath = await withRoot(t);
+  await FS.writeFile(Path.join(rootPath, "file"), "abc");
+  const read = controllerHandlers.get("explorer.readBinary");
+  await assert.rejects(
+    read({ rootPath, relativePath: "file", offset: 0, length: 1024 * 1024 + 1 }),
+  );
+  await assert.rejects(read({ rootPath, relativePath: "file", offset: 0 }));
+  const file = await FS.open(Path.join(rootPath, "large"), "w");
+  await file.truncate(64 * 1024 * 1024 + 1);
+  await file.close();
+  await assert.rejects(read({ rootPath, relativePath: "large", offset: 0, length: 1 }));
+  await assert.rejects(
+    controllerHandlers.get("explorer.writeText")({
+      rootPath,
+      relativePath: "file",
+      source: "x".repeat(16 * 1024 * 1024 + 1),
+    }),
+  );
+  assert.equal(await FS.readFile(Path.join(rootPath, "file"), "utf8"), "abc");
 });
