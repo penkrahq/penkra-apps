@@ -166,3 +166,29 @@ export function escapeHtml(value) {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
 }
+
+export function createTreeTypeahead() {
+  let prefix = "";
+  const clear = () => {
+    prefix = "";
+  };
+  return {
+    click: clear,
+    blur: (leavesTree) => {
+      if (leavesTree) clear();
+    },
+    keydown: (event, rows, currentIndex) => {
+      if (event.key.length !== 1) {
+        clear();
+        return null;
+      }
+      if (event.key === " " || event.metaKey || event.ctrlKey || event.altKey) return null;
+      prefix += event.key.toLocaleLowerCase();
+      return (
+        [...rows.slice(currentIndex + 1), ...rows.slice(0, currentIndex + 1)].find((row) =>
+          row.name.toLocaleLowerCase().startsWith(prefix),
+        ) ?? null
+      );
+    },
+  };
+}

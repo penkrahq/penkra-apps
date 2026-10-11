@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   clampPdfPage,
+  createTreeTypeahead,
   escapeHtml,
   fileIconName,
   joinRelative,
@@ -97,3 +98,52 @@ test("sorts unavailable entries alongside files after directories", () => {
     ["src", "1.txt", "2.txt"],
   );
 });
+
+const typeaheadRows = [
+  { name: "alpha", path: "alpha" },
+  { name: "about", path: "about" },
+  { name: "beta", path: "beta" },
+];
+const typeKey = (typeahead, key, index) =>
+  typeahead.keydown({ key, metaKey: false, ctrlKey: false, altKey: false }, typeaheadRows, index);
+
+test("tree typing accumulates ab and selects an ab entry without a clock", () => {
+  const typeahead = createTreeTypeahead();
+  assert.equal(typeKey(typeahead, "a", 2).path, "alpha");
+  assert.equal(typeKey(typeahead, "b", 0).path, "about");
+});
+
+test("a click clears the tree prefix before the next printable key", () => {
+  const typeahead = createTreeTypeahead();
+  typeKey(typeahead, "a", 2);
+  typeahead.click();
+  assert.equal(typeKey(typeahead, "b", 0).path, "beta");
+});
+
+test("leaving the tree clears its prefix, while focus between rows preserves it", () => {
+  const typeahead = createTreeTypeahead();
+  typeKey(typeahead, "a", 2);
+  typeahead.blur(false);
+  assert.equal(typeKey(typeahead, "b", 0).path, "about");
+  typeahead.blur(true);
+  assert.equal(typeKey(typeahead, "b", 1).path, "beta");
+});
+
+for (const key of [
+  "ArrowDown",
+  "ArrowUp",
+  "ArrowLeft",
+  "ArrowRight",
+  "Enter",
+  "Escape",
+  "Tab",
+  "Home",
+  "End",
+]) {
+  test(`${key} clears the tree prefix before the next printable key`, () => {
+    const typeahead = createTreeTypeahead();
+    typeKey(typeahead, "a", 2);
+    assert.equal(typeKey(typeahead, key, 0), null);
+    assert.equal(typeKey(typeahead, "b", 0).path, "beta");
+  });
+}

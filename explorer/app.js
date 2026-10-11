@@ -1,5 +1,6 @@
 import {
   clampPdfPage,
+  createTreeTypeahead,
   escapeHtml,
   extensionOf,
   fileIconName,
@@ -90,7 +91,7 @@ let editorView = null;
 let editorPath = null;
 let searchSequence = 0;
 let activationSequence = 0;
-let typeahead = { value: "", timer: null };
+const typeahead = createTreeTypeahead();
 let resizing = null;
 let pendingRevealPath = null;
 const locationDrafts = new Map();
@@ -1271,6 +1272,15 @@ function handleTreeKeydown(event, row) {
   const rows = [...root.querySelectorAll(".tree-row:not(:disabled), .search-row:not(:disabled)")];
   const index = rows.indexOf(row);
   const path = row.dataset.path ?? "";
+  const match = typeahead.keydown(
+    event,
+    rows.map((candidate) => ({
+      name: candidate.querySelector(".tree-label, strong")?.textContent ?? "",
+      path: candidate.dataset.path ?? "",
+    })),
+    index,
+  );
+  if (match) focusTreePath(match.path);
   if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
     event.preventDefault();
     const next =
@@ -1301,21 +1311,13 @@ function handleTreeKeydown(event, row) {
     else void selectPath(path, true);
     return;
   }
-  if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
-    clearTimeout(typeahead.timer);
-    typeahead.value += event.key.toLocaleLowerCase();
-    typeahead.timer = setTimeout(() => {
-      typeahead.value = "";
-    }, 600);
-    const match = [...rows.slice(index + 1), ...rows.slice(0, index + 1)].find((candidate) =>
-      candidate
-        .querySelector(".tree-label, strong")
-        ?.textContent?.toLocaleLowerCase()
-        .startsWith(typeahead.value),
-    );
-    if (match) focusTreePath(match.dataset.path ?? "");
-  }
 }
+
+document.addEventListener("click", () => typeahead.click(), true);
+root.addEventListener("focusout", (event) => {
+  const tree = event.target.closest('[role="tree"]');
+  if (tree) typeahead.blur(!tree.contains(event.relatedTarget));
+});
 
 root.addEventListener("click", (event) => {
   const markdownLink = event.target.closest(".markdown-preview a[href]");
