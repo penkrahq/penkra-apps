@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import * as FS from "node:fs/promises";
+import NodeFS from "node:fs";
 import { tmpdir } from "node:os";
 import * as Path from "node:path";
 import { createRequire } from "node:module";
@@ -16,9 +17,13 @@ if (!desktopRoot || !Path.isAbsolute(desktopRoot)) {
 const { chromium } = createRequire(Path.join(desktopRoot, "apps/web/package.json"))("playwright");
 const appRoot = fileURLToPath(new URL("./", import.meta.url));
 const handlers = new Map();
+const subscriptions = new Map();
 globalThis.penkra = {
   operations: { handle() {} },
   controller: {
+    subscription(name, handler) {
+      subscriptions.set(name, handler);
+    },
     handle(name, handler) {
       handlers.set(name, handler);
     },
@@ -91,6 +96,54 @@ async function openFixture(t, intercept) {
     }
     return handlers.get(name)(input, { signal: abort.signal });
   });
+  const watches = new Map();
+  let ready;
+  const watching = new Promise((resolve) => {
+    ready = resolve;
+  });
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame()) return;
+    for (const controller of watches.values()) controller.abort(new Error("Renderer replaced"));
+    watches.clear();
+  });
+  page.on("close", () => {
+    for (const controller of watches.values()) controller.abort(new Error("Tab closed"));
+    watches.clear();
+  });
+  await page.exposeFunction("subscribeExplorer", async (name, input, id) => {
+    const controller = new AbortController();
+    watches.set(id, controller);
+    const send = async (payload) => {
+      if (!page.isClosed())
+        await page.evaluate(
+          ({ id, payload }) =>
+            window.dispatchEvent(new CustomEvent(`explorer-stream:${id}`, { detail: payload })),
+          { id, payload },
+        );
+    };
+    try {
+      await subscriptions.get(name)(input, {
+        signal: controller.signal,
+        send: (value) => {
+          void send({ type: "message", value });
+        },
+        end: () => {
+          watches.delete(id);
+          controller.abort();
+          void send({ type: "end" });
+        },
+      });
+      ready();
+    } catch (error) {
+      watches.delete(id);
+      controller.abort();
+      await send({ type: "end", error: { message: error.message } });
+    }
+  });
+  await page.exposeFunction("stopExplorer", (id) => {
+    watches.get(id)?.abort();
+    watches.delete(id);
+  });
   await page.addInitScript(
     ({ rootPath }) => {
       window.penkra = {
@@ -112,6 +165,22 @@ async function openFixture(t, intercept) {
           },
         },
         controller: {
+          subscribe(name, input, callbacks) {
+            const id = crypto.randomUUID();
+            const receive = ({ detail }) => {
+              if (detail.type === "message") callbacks.message(detail.value);
+              else {
+                window.removeEventListener(`explorer-stream:${id}`, receive);
+                callbacks.end(detail.error);
+              }
+            };
+            window.addEventListener(`explorer-stream:${id}`, receive);
+            void window.subscribeExplorer(name, input, id);
+            return () => {
+              window.removeEventListener(`explorer-stream:${id}`, receive);
+              void window.stopExplorer(id);
+            };
+          },
           async invoke(name, input) {
             const result = await window.invokeExplorer(name, input);
             if (name === "explorer.listDirectory" && input.relativePath === "docs") {
@@ -136,7 +205,7 @@ async function openFixture(t, intercept) {
     { rootPath },
   );
   const address = server.address();
-  return { rootPath, page, url: `http://127.0.0.1:${address.port}` };
+  return { watches, watching, rootPath, page, url: `http://127.0.0.1:${address.port}` };
 }
 
 test("renders CSV, PDF and video previews", async (t) => {
@@ -281,4 +350,32 @@ test("Forget clears the restored route and makes no reads after renderer reload"
   await page.locator("[data-location][readonly]").waitFor();
   assert.equal(await page.locator('[data-path="forgotten.txt"]').count(), 0);
   assert.equal(reads.length, readCount);
+});
+
+test("persistent native watches refresh both file changes and close with the tab", async (t) => {
+  const originalWatch = NodeFS.watch;
+  let closed;
+  const closing = new Promise((resolve) => {
+    closed = resolve;
+  });
+  t.mock.method(NodeFS, "watch", (...args) => {
+    const watcher = originalWatch(...args);
+    watcher.once("close", closed);
+    return watcher;
+  });
+  const { rootPath, page, url, watches, watching } = await openFixture(t);
+  await page.goto(url);
+  await page.locator('[data-action="choose"]').click();
+  await watching;
+  assert.equal(watches.size, 1);
+  await FS.writeFile(Path.join(rootPath, "first.txt"), "first");
+  await page.locator('[data-path="first.txt"]').waitFor();
+  await FS.writeFile(Path.join(rootPath, "second.txt"), "second");
+  await page.locator('[data-path="second.txt"]').waitFor();
+  assert.equal(watches.size, 1);
+  const [controller] = watches.values();
+  await page.close();
+  await closing;
+  assert.equal(controller.signal.aborted, true);
+  assert.equal(watches.size, 0);
 });

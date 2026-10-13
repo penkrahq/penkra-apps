@@ -136,36 +136,24 @@ runtime.controller.handle("explorer.createDirectory", async ({ rootPath, relativ
   return entry(root, path);
 });
 
-runtime.controller.handle("explorer.watch", async ({ rootPath, relativePath }, context) => {
+runtime.controller.subscription("explorer.watch", async ({ rootPath, relativePath }, context) => {
   context.signal.throwIfAborted();
   const root = await resolveRoot(rootPath);
   const path = await resolveExisting(root, relativePath);
   context.signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let watcher;
-    const cleanup = () => {
-      watcher?.close();
-      context.signal.removeEventListener("abort", abort);
-    };
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(error);
-    };
-    const abort = () => fail(context.signal.reason);
-    const changed = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve({ changed: true });
-    };
-    watcher = FS.watch(path, { persistent: false }, changed);
-    watcher.on("error", fail);
-    context.signal.addEventListener("abort", abort, { once: true });
-    if (context.signal.aborted) abort();
+  const watcher = FS.watch(path, { persistent: false }, () => {
+    if (!context.signal.aborted) context.send({ changed: true });
   });
+  const cleanup = () => {
+    watcher.close();
+    context.signal.removeEventListener("abort", cleanup);
+  };
+  context.signal.addEventListener("abort", cleanup, { once: true });
+  watcher.on("error", (error) => {
+    console.warn("[explorer] Watch ended.", error);
+    context.end();
+  });
+  if (context.signal.aborted) cleanup();
 });
 
 function requireAbsolutePath(value) {

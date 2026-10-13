@@ -102,49 +102,75 @@ test("directory and editing operations use only path-rooted controller calls", a
   delete globalThis.penkra;
 });
 
-test("watch refresh finishes before the next watch is armed", async () => {
-  let resolveWatch;
-  let resolveRefresh;
-  let refreshed;
-  let rearmed;
+test("one persistent watch coalesces refreshes and stops explicitly", async () => {
+  let callbacks;
   const calls = [];
-  const watching = new Promise((resolve) => {
-    resolveWatch = resolve;
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
   });
-  const refresh = new Promise((resolve) => {
-    resolveRefresh = resolve;
-  });
-  const beganRefresh = new Promise((resolve) => {
+  let refreshed;
+  const second = new Promise((resolve) => {
     refreshed = resolve;
   });
-  const secondWatch = new Promise((resolve) => {
-    rearmed = resolve;
-  });
-  let stopSecondWatch;
+  let refreshes = 0;
+  const stop = () => {
+    calls.push("stop");
+  };
   globalThis.penkra = {
     controller: {
-      async invoke(handler) {
-        calls.push(handler);
-        if (calls.length === 1) return watching;
-        rearmed();
-        await new Promise((resolve) => {
-          stopSecondWatch = resolve;
-        });
+      subscribe(name, input, handlers) {
+        calls.push([name, input]);
+        callbacks = handlers;
+        return stop;
       },
     },
   };
-  const unsubscribe = await watchEntry({ path: "/workspace" }, "", async () => {
-    calls.push("refresh");
-    refreshed();
-    await refresh;
+  const unsubscribe = watchEntry({ path: "/workspace" }, "", async () => {
+    refreshes += 1;
+    if (refreshes === 1) await pending;
+    else refreshed();
   });
-  resolveWatch();
-  await beganRefresh;
-  assert.deepEqual(calls, ["explorer.watch", "refresh"]);
-  resolveRefresh();
-  await secondWatch;
-  assert.deepEqual(calls, ["explorer.watch", "refresh", "explorer.watch"]);
+  callbacks.message({ changed: true });
+  callbacks.message({ changed: true });
+  callbacks.message({ changed: true });
+  assert.equal(refreshes, 1);
+  release();
+  await second;
+  assert.equal(refreshes, 2);
+  assert.deepEqual(calls, [["explorer.watch", { rootPath: "/workspace", relativePath: "" }]]);
   unsubscribe();
-  stopSecondWatch();
+  callbacks.message({ changed: true });
+  assert.equal(refreshes, 2);
+  assert.equal(calls.at(-1), "stop");
+  delete globalThis.penkra;
+});
+
+test("an ended watch is marked inactive without rearming", () => {
+  let callbacks;
+  let calls = 0;
+  let ended = 0;
+  globalThis.penkra = {
+    controller: {
+      subscribe(_name, _input, handlers) {
+        calls += 1;
+        callbacks = handlers;
+        return () => {};
+      },
+    },
+  };
+  const stop = watchEntry(
+    { path: "/workspace" },
+    "",
+    () => {},
+    () => {
+      ended += 1;
+    },
+  );
+  callbacks.end();
+  callbacks.end();
+  stop();
+  assert.equal(ended, 1);
+  assert.equal(calls, 1);
   delete globalThis.penkra;
 });

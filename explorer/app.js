@@ -310,7 +310,7 @@ async function loadDirectory(
   if (observe) void ensureWatcher(path);
 }
 
-async function ensureWatcher(path) {
+function ensureWatcher(path) {
   if (!state.location || state.watchers.has(path)) return;
   const location = state.location;
   const sequence = activationSequence;
@@ -318,12 +318,16 @@ async function ensureWatcher(path) {
   try {
     const listener =
       state.root?.kind === "file" && path === "" ? refreshRootFile : () => refreshDirectory(path);
-    const unsubscribe = await watchEntry(location, path, listener);
+    const unsubscribe = watchEntry(location, path, listener, () => {
+      if (sequence === activationSequence && location === state.location)
+        state.watchers.delete(path);
+    });
     if (sequence !== activationSequence || location !== state.location) {
       unsubscribe();
       return;
     }
-    state.watchers.set(path, unsubscribe);
+    if (state.watchers.has(path)) state.watchers.set(path, unsubscribe);
+    else unsubscribe();
   } catch (error) {
     state.watchers.delete(path);
     console.warn("[explorer] Could not watch directory.", path, error);

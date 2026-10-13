@@ -14,6 +14,8 @@ Node controller for reads, writes and directory changes; each entry is resolved 
 root. Explorer restores chosen directories by path from the session's picker list.
 The approved Explorer design in Penkra Canvas is authoritative.
 
+The file tree keeps one controller subscription for each loaded directory; changes refresh the tree,
+and tab closure or unwatch stops the native watcher. An ended watch stays stopped without retries.
 The file tree watches loaded directories, preserves both scroll axes, supports conventional tree
 keyboard navigation, and uses a resizable rail. Editable text uses a bundled CodeMirror 6 surface;
 Markdown preview uses bundled markdown-it with raw HTML disabled. All runtime dependencies and file

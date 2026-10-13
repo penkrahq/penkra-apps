@@ -51,20 +51,49 @@ export function createDirectory(root, parentPath, name) {
   return invoke("explorer.createDirectory", root, join(parentPath, name));
 }
 
-export async function watchEntry(root, relativePath, listener) {
+export function watchEntry(root, relativePath, listener, ended) {
+  const controller = globalThis.penkra?.controller;
+  if (!controller) throw new Error("Explorer requires its Node controller.");
   let stopped = false;
-  const watch = async () => {
-    while (!stopped) {
-      await invoke("explorer.watch", root, relativePath);
-      if (stopped) return;
+  let refreshing = false;
+  let pending = false;
+  const refresh = async () => {
+    if (stopped) return;
+    if (refreshing) {
+      pending = true;
+      return;
+    }
+    refreshing = true;
+    try {
       await listener();
+    } catch (error) {
+      console.warn("[explorer] Watch refresh failed.", error);
+    } finally {
+      refreshing = false;
+      if (pending && !stopped) {
+        pending = false;
+        void refresh();
+      }
     }
   };
-  void watch().catch((error) => {
-    if (!stopped) console.warn("[explorer] Controller watch stopped.", error);
-  });
+  const stop = controller.subscribe(
+    "explorer.watch",
+    { rootPath: root.path, relativePath },
+    {
+      message: () => {
+        void refresh();
+      },
+      end: (error) => {
+        if (stopped) return;
+        stopped = true;
+        if (error) console.warn("[explorer] Controller watch ended.", error);
+        ended?.();
+      },
+    },
+  );
   return () => {
     stopped = true;
+    stop();
   };
 }
 

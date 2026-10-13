@@ -8,6 +8,7 @@ import test from "node:test";
 
 let registered;
 const controllerHandlers = new Map();
+const subscriptions = new Map();
 globalThis.penkra = {
   operations: {
     handle(key, handler) {
@@ -15,6 +16,9 @@ globalThis.penkra = {
     },
   },
   controller: {
+    subscription(key, handler) {
+      subscriptions.set(key, handler);
+    },
     handle(key, handler) {
       controllerHandlers.set(key, handler);
     },
@@ -211,60 +215,61 @@ test("lists unreadable entries rather than dropping them and uses lstat", async 
   );
 });
 
-test("watch resolves on a write without advancing the fake clock", async (t) => {
+test("a quiet subscription survives two minutes and then sends a real file change", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const rootPath = await withRoot(t);
   const path = Path.join(rootPath, "watched.txt");
   await FS.writeFile(path, "before");
-  const originalWatch = NodeFS.watch;
-  let ready;
-  const watching = new Promise((resolve) => {
-    ready = resolve;
-  });
-  t.mock.method(NodeFS, "watch", (...args) => {
-    const watcher = originalWatch(...args);
-    ready();
-    return watcher;
+  let changed;
+  const change = new Promise((resolve) => {
+    changed = resolve;
   });
   const controller = new AbortController();
-  const result = controllerHandlers.get("explorer.watch")(
+  t.after(() => controller.abort());
+  const end = () => {
+    controller.abort();
+  };
+  await subscriptions.get("explorer.watch")(
     { rootPath, relativePath: "watched.txt" },
-    { signal: controller.signal },
+    {
+      signal: controller.signal,
+      send: changed,
+      end,
+    },
   );
-  await watching;
+  t.mock.timers.tick(120_001);
+  assert.equal(controller.signal.aborted, false);
   await FS.writeFile(path, "after");
-  assert.deepEqual(await result, { changed: true });
+  assert.deepEqual(await change, { changed: true });
 });
 
-test("watch abort and watcher error reject and close without timers", async (t) => {
+test("watch abort and watcher error close the subscription without timers", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const rootPath = await withRoot(t);
   for (const reason of ["abort", "error"]) {
-    let ready;
-    const watching = new Promise((resolve) => {
-      ready = resolve;
-    });
     const watcher = new EventEmitter();
     let closes = 0;
     watcher.close = () => {
       closes += 1;
     };
-    t.mock.method(NodeFS, "watch", () => {
-      ready();
-      return watcher;
-    });
+    t.mock.method(NodeFS, "watch", () => watcher);
     const controller = new AbortController();
-    const result = controllerHandlers.get("explorer.watch")(
+    let ends = 0;
+    await subscriptions.get("explorer.watch")(
       { rootPath, relativePath: "" },
-      { signal: controller.signal },
+      {
+        signal: controller.signal,
+        send() {},
+        end() {
+          ends += 1;
+          controller.abort();
+        },
+      },
     );
-    const error = new Error(reason);
-    const rejected = assert.rejects(result, (received) => received === error);
-    await watching;
-    if (reason === "abort") controller.abort(error);
-    else watcher.emit("error", error);
-    await rejected;
+    if (reason === "abort") controller.abort();
+    else watcher.emit("error", new Error(reason));
     assert.equal(closes, 1);
+    assert.equal(ends, reason === "error" ? 1 : 0);
     t.mock.restoreAll();
   }
 });
