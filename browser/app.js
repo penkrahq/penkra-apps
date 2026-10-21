@@ -3,6 +3,7 @@ import {
   normalizeAddress,
   pageLabel,
 } from "./browser-model.mjs";
+import { createTabRouteRecorder } from "./tab-route.mjs";
 
 const runtime = globalThis.penkra;
 if (!runtime?.browser)
@@ -21,6 +22,9 @@ let toolbarResizeObserver;
 let toolbarMeasureFrame = 0;
 let lastToolbarHeight = -1;
 let presentationKey = null;
+const recordTabRoute = createTabRouteRecorder(runtime.tab, (error) =>
+  console.warn("Browser tab route could not update.", error),
+);
 
 function syncTabPresentation(page) {
   const key = page && page.url !== "about:blank" ? `${page.id}\u0000${pageLabel(page)}` : "";
@@ -143,6 +147,7 @@ function bindEvents() {
 
 runtime.browser.onState((next) => {
   state = next;
+  recordTabRoute(next.page);
   render();
 });
 runtime.tab.onNavigate(async ({ state: navigationState }) => {
