@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { downloadDetail, formatBytes, overallProgress } from "./downloads-model.mjs";
+import { downloadDetail, downloadsDrawerOpen, formatBytes, overallProgress } from "./downloads-model.mjs";
 
 const base = { id: "1", fileName: "Xcode.xip", receivedBytes: 1_200_000_000, totalBytes: 2_318_258_791 };
 
 describe("downloads model", () => {
+  it("opens for new or explicitly revealed downloads, not ordinary progress", () => {
+    const first = [{ ...base, state: "progressing" }];
+    const updated = [{ ...first[0], receivedBytes: 1_300_000_000 }];
+    expect(downloadsDrawerOpen(false, [], first)).toBe(true);
+    expect(downloadsDrawerOpen(false, first, updated)).toBe(false);
+    expect(downloadsDrawerOpen(false, first, updated, base.id)).toBe(true);
+    expect(downloadsDrawerOpen(false, first, updated, "missing")).toBe(false);
+    expect(downloadsDrawerOpen(true, first, [])).toBe(false);
+  });
   it("formats sizes in decimal units like Finder", () => {
     expect(formatBytes(892)).toBe("892 B");
     expect(formatBytes(2_318_258_791)).toBe("2.3 GB");

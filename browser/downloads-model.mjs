@@ -58,3 +58,11 @@ export function overallProgress(downloads) {
 
 export const isActive = (download) =>
   download.state === "progressing" || download.state === "paused";
+
+/** An explicit reveal is distinct from ordinary progress for an existing item. */
+export function downloadsDrawerOpen(currentlyOpen, previous, next, revealId) {
+  if (next.length === 0) return false;
+  if (revealId && next.some((download) => download.id === revealId)) return true;
+  const known = new Set(previous.map((download) => download.id));
+  return currentlyOpen || next.some((download) => !known.has(download.id));
+}

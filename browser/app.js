@@ -4,7 +4,7 @@ import {
   pageLabel,
 } from "./browser-model.mjs";
 import { createTabRouteRecorder } from "./tab-route.mjs";
-import { downloadDetail, isActive, overallProgress } from "./downloads-model.mjs";
+import { downloadDetail, downloadsDrawerOpen, isActive, overallProgress } from "./downloads-model.mjs";
 
 const runtime = globalThis.penkra;
 if (!runtime?.browser)
@@ -241,10 +241,8 @@ runtime.tab.onNavigate(async ({ state: navigationState }) => {
 });
 
 // A new download opens the drawer, so a click on a download link always shows something.
-function applyDownloads(next) {
-  const known = new Set(downloads.map((download) => download.id));
-  if (next.some((download) => !known.has(download.id))) downloadsOpen = true;
-  if (next.length === 0) downloadsOpen = false;
+function applyDownloads(next, change) {
+  downloadsOpen = downloadsDrawerOpen(downloadsOpen, downloads, next, change?.revealId);
   downloads = next;
   render();
 }
@@ -255,8 +253,13 @@ document.addEventListener("keydown", (event) => {
   }
 });
 if (downloadsApi) {
-  downloadsApi.onChange(applyDownloads);
-  downloads = await downloadsApi.list();
+  let changes = 0;
+  downloadsApi.onChange((next, change) => {
+    changes += 1;
+    applyDownloads(next, change);
+  });
+  const initialDownloads = await downloadsApi.list();
+  if (changes === 0) downloads = initialDownloads;
 }
 
 state = await runtime.browser.open();
