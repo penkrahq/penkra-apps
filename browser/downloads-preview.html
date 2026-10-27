@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Design preview of the downloads drawer with a fake host. Not loaded by Penkra. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      const GB = 1_000_000_000;
+      const downloads = [
+        { id: "a", fileName: "Xcode_26.6_Apple_silicon.xip", state: "progressing", receivedBytes: 1.2 * GB, totalBytes: 2_318_258_791, secondsLeft: 240 },
+        { id: "b", fileName: "Command_Line_Tools_26.6.dmg", state: "paused", receivedBytes: 0.31 * GB, totalBytes: 0.86 * GB },
+        { id: "c", fileName: "ios_distribution.cer", state: "completed", receivedBytes: 1485, totalBytes: 1485 },
+        { id: "d", fileName: "KDK_26.6_25G42.kdk.dmg", state: "failed", receivedBytes: 0.1 * GB, totalBytes: 0.9 * GB },
+      ];
+      const noop = async () => {};
+      globalThis.penkra = {
+        tab: { setPresentation: noop, resetPresentation: noop, openSibling: noop, onNavigate() {} },
+        browser: {
+          open: async () => ({ version: 1, open: true, page: { id: "p", url: "https://developer.apple.com/download/all/?q=Xcode%2026.6", title: "More - Apple Developer", canGoBack: true, canGoForward: false, isLoading: false } }),
+          onState() {}, setToolbarHeight: noop, listExtensionActions: async () => [],
+          downloads: { list: async () => [], onChange(cb) { setTimeout(() => cb(downloads), 50); } },
+        },
+      };
+      await import("./app.js");
+    </script>
+  </body>
+</html>
