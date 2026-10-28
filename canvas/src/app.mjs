@@ -935,7 +935,19 @@ function currentCanvasSelection() {
   });
 }
 
+let presentationTitle = null;
+function syncTabPresentation() {
+  const title = state.route === "editor" ? state.document?.title ?? null : null;
+  if (title === presentationTitle) return;
+  presentationTitle = title;
+  void (title
+    ? runtime.tab.setPresentation({ title })
+    : runtime.tab.resetPresentation()
+  ).catch((error) => console.warn("Canvas tab presentation could not update.", error));
+}
+
 function render() {
+  syncTabPresentation();
   const renderStartedAt = performance.now();
   const retainedHost = state.route === "editor" && state.document && state.engineSurface
     ? root.querySelector('[data-role="openpencil-surface"]')

@@ -1,36 +1,44 @@
 # Apps
 
-## What this App is
-
 Apps is Penkra's registry and installation manager. It reads immutable registry listings and manages
-installations in the current Space. An installation, its retained App data, a registry listing, and
-an open App tab are different resources with separate lifecycles.
+which Apps are installed in the current Space.
 
-## Before you write anything
+Four things it deals with have separate lifecycles and are easy to confuse: an **installation**, the
+**data** an App retains after being uninstalled, a **registry listing**, and an **open App tab**.
+Removing one does not remove the others.
 
-Resolve the exact App and current installation state from Apps itself. `apps list` is the source of
-truth for which Apps are installed in this Space. Source code, a similarly named plugin, or a
-registry listing is not evidence that an App is installed.
+## Apps list is the source of truth
 
-Install, update, uninstall, and retained-data removal are distinct effects. Permissions are explicit
-user grants scoped to the installation; they are not implied by a prior version or a nearby App.
-Apps cannot manage its own `com.penkra.apps` installation.
+`apps list` says what is installed in this Space. Nothing else does. A directory in the source tree,
+a similarly named provider plugin, a Skill that mentions an App, or a registry listing that exists
+are none of them evidence that an App is installed and usable here.
 
-## How to do the common thing
+Resolve the exact App and its current state from Apps itself before acting on it, and re-read rather
+than assuming an earlier result still holds.
 
-Use Apps to discover or manage the App installation, then use the installed App for the user's
-actual work. Read the exact mutating operation's leaf help before invoking it so the permission,
-version, and data-retention decision is settled first.
+Apps cannot manage its own installation.
 
-## Reference
+## Permissions belong to the user
 
-Use `apps --help` for discovery and `<command> --help` for the complete operating guidance of that
-specific Apps operation. After installation, use the installed App's `<slug> --help` for its own
-capabilities and guidance.
+Every App declares the permissions it needs, and granting them is the user's decision, made per
+installation. A permission granted to one App says nothing about another, and a permission granted
+to a previous version does not carry forward when a new version declares more.
 
-## When things fail
+Read `listings.open` before installing or updating, so the version and its permissions are known
+before anything changes. Installing on the user's behalf without them seeing what is being granted
+is not a shortcut, it is a decision taken from them.
 
-Re-read the current listing and installation state instead of assuming a prior result still applies.
-Treat version conflicts, missing permissions, unavailable listings, and retained-data decisions as
-different failures; use the relevant operation's leaf help for recovery and do not substitute a
-different App, plugin, or local source tree.
+## Install, uninstall, and remove-data are three different effects
+
+Installing adds an App to the Space. Updating moves an installation to an exact version and may
+introduce permissions the user has not yet granted. Uninstalling removes the App and takes an
+explicit choice about whether its data is retained. Removing data permanently destroys what
+uninstalling retained, and nothing undoes it.
+
+Treat that last one as its own decision, made explicitly by the user, after the App is already
+uninstalled. Approval to uninstall is not approval to erase.
+
+## After installing
+
+Use the installed App's own `<slug> --help` for what it can do. Apps tells you an App is present;
+it does not describe how that App works, and its own help is always the better guide.

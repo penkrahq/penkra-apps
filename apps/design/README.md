@@ -1,10 +1,11 @@
 # Design
 
-`apps.pen` is the authoritative design source for the Apps App.
+The approved Apps design lives in Penkra Canvas and is the authoritative design source.
+Files retained in this directory are historical references only.
 
-The standard App Bar primitive remains authoritative in `penkra/penkra.pen`. This
-directory owns the Apps-specific configuration and content states. Host previews of
-the App Bar are labeled as references and are not a second platform primitive.
+The approved Penkra host design in Canvas owns the standard App Bar primitive. App-owned Canvas
+frames define the Apps-specific configuration and content states; host previews are integration
+references, not a second platform primitive.
 
 Current app-owned states:
 

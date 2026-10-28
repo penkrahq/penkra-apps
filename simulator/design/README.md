@@ -1,6 +1,8 @@
 # Simulator design brief
 
-`simulator.pen` is the authoritative UI/UX source for the Simulator App. It follows Penkra’s public `simulator-session` contract and contains no project picker.
+The approved Simulator design in Penkra Canvas is the authoritative UI/UX source. Files retained
+in this directory are historical references only. The design follows Penkra’s public
+`simulator-session` contract and contains no project picker.
 
 ## Intent
 

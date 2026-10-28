@@ -5,9 +5,9 @@ its document model and does not import, export, or preserve Pencil files.
 
 ## Design authority
 
-[`design/canvas.pen`](./design/canvas.pen) is the approved and authoritative source for Canvas UI
-hierarchy, language, states, and visual composition. Keep implementation behavior and copy
-reconciled with that file; historical design briefs live only in Git history.
+The approved Canvas App design in Penkra Canvas is authoritative for UI hierarchy, language,
+states, and visual composition. Keep implementation behavior and copy reconciled with that live
+design; files under `design/` are historical references only.
 
 The implemented model and runtime contract are documented in
 [`ARCHITECTURE.md`](./ARCHITECTURE.md). Unfinished Canvas work belongs only in

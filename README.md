@@ -50,7 +50,7 @@ You can preview files directly in the panel or open them with the appropriate to
 
 Canvas is an Account-scoped collaborative editor for cloud-hosted design documents. It supports
 loss-preserving `.pen` import and export, realtime and offline editing, sharing, and typed agent
-operations through Penkra's public App runtime. Its approved Pencil design, runtime source,
+operations through Penkra's public App runtime. Its approved Canvas design, runtime source,
 compatibility corpus, collaboration tests, and package build all live under `canvas/`.
 
 ### Simulator — Mobile device simulation
@@ -61,7 +61,9 @@ lifecycle while the App provides the complete device-management and interactive 
 
 ## How Apps work
 
-Every App is an independent web application with its own source, manifest, tests, and design file. Apps run in isolation — each one gets its own tab in Penkra's right panel and communicates with the host through a public SDK.
+Every App is an independent web application with its own source, manifest, tests, and approved
+design in Penkra Canvas. Apps run in isolation — each one gets its own tab in Penkra's right panel
+and communicates with the host through a public SDK.
 
 Key concepts:
 
@@ -90,7 +92,7 @@ Apps are built with vanilla JavaScript — no framework dependency. This keeps t
 | Component | Technology |
 |-----------|-----------|
 | UI | Vanilla HTML/CSS/JS |
-| Design | Pencil (`.pen` files) |
+| Design | Penkra Canvas |
 | Testing | Node.js native test runner |
 | Manifests | `penkra-app.json` |
 
@@ -107,13 +109,11 @@ penkra-apps/
 │   ├── penkra-app.json     # App manifest
 │   ├── INSTRUCTIONS.md     # Agent instructions
 │   ├── ui-model.mjs        # Pure logic (framework-free)
-│   └── design/apps.pen     # Pencil design source
 ├── browser/
 │   ├── app.html, app.js, styles.css, package.json
 │   ├── operations.js
 │   ├── penkra-app.json
 │   ├── browser-model.mjs
-│   └── design/browser.pen
 ├── canvas/
 │   ├── app.html, app.js, styles.css, package.json
 │   ├── operations.js
@@ -122,23 +122,21 @@ penkra-apps/
 │   ├── compatibility/       # Loss-preservation corpus and differential checks
 │   ├── collaboration/       # Yjs convergence and recovery tests
 │   ├── RESEARCH.md           # Standards and upstream audit
-│   └── design/canvas.pen     # Approved UI/UX authority
 ├── explorer/
 │   ├── app.html, app.js, styles.css, package.json
 │   ├── operations.js
 │   ├── penkra-app.json
 │   ├── explorer-model.mjs
-│   └── design/explorer.pen
 └── simulator/
     ├── app.html, app.js, styles.css
     ├── penkra-app.json
     ├── simulator-model.mjs
-    └── design/simulator.pen
 ```
 
 ### Design system
 
-Each App has an authoritative Pencil file in its `design/` directory. Pencil is the source of truth for that App's UI, states, language, and visual composition. Do not build UI that isn't in the corresponding Pencil design.
+Approved App designs live in Penkra Canvas. The exact Canvas document is the source of truth for an
+App's UI, states, language, hierarchy, and visual composition.
 
 ### Building your own App
 

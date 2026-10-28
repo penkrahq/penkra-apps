@@ -7,7 +7,7 @@ claims, external effects, and shared-client-instruction changes. This file is au
 Penkra-authored App implementation, design, validation, and independent App releases in this
 repository. Each App's ignored root `TODO.md` is its single planning authority; Penkra host and
 public SDK work belongs in the desktop repository's root `TODO.md`. Neither plan overrides an App's
-local design source or version authority. A narrower rule here applies unless it conflicts with the
+approved Canvas design or version authority. A narrower rule here applies unless it conflicts with the
 higher-level client boundary.
 
 ## Planning authority
@@ -58,11 +58,11 @@ higher-level client boundary.
 
 ## Design source of truth
 
-- Each App has one authoritative `.pen` file in its own `design/` directory.
-- The App's Pencil file is authoritative for that App's UI/UX content, states,
+- Approved App designs live in Penkra Canvas and are authoritative for UI/UX content, states,
   language, hierarchy, and visual composition.
-- Do not invent code UI that is absent from the corresponding Pencil design.
-- Pencil does not override runtime, security, storage, package, or permission boundaries.
+- Resolve and inspect the exact Canvas document before implementing or changing visible UI.
+- Do not invent code UI that is absent from the approved Canvas design.
+- Canvas does not override runtime, security, storage, package, or permission boundaries.
 - Shared repository tooling must not force Apps to share a visual design system.
 
 ## Repository scope
