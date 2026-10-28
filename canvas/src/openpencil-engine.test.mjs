@@ -1,25 +1,814 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { ensurePencilIconDefinitions } from "./pencil-icon-provider.mjs";
 
-import { computeAllLayouts } from "../vendor/open-pencil/engine.mjs";
+test.before(async () => ensurePencilIconDefinitions([
+  { library: "Material Symbols Rounded", icon: "progress_activity" },
+  { library: "Material Symbols Rounded", icon: "home" },
+  { library: "phosphor", icon: "spinner-gap" },
+]));
+
+import { computeAllLayouts, computeLayout, fontManager, hydrateCanvasSceneGraphInstances } from "../vendor/open-pencil/engine.source.mjs";
+import { computeDescendantVisualBounds } from "../vendor/open-pencil/engine.source.mjs";
 
 import {
   analyzeOpenPencilCompatibility,
   createOpenPencilEditor,
   createOpenPencilGraph,
+  createOpenPencilInstanceHydrator,
   fitOpenPencilDesign,
+  hydrateOpenPencilGraphInstances,
   isOpenPencilEditableNode,
   penPropertyToSceneChanges,
   refreshOpenPencilEditor,
+  refreshOpenPencilImageAssets,
   sceneEventToPenMutations,
   sceneNodePropertySnapshot,
   sceneNodeInsertionMutation,
-  sceneNodeToPenNode,
+  sceneNodeToCanvasNode,
+  sceneStyleRunsToMarks,
   sceneTextEditCommitMutations,
   sceneUpdateToMutations,
 } from "./openpencil-engine.mjs";
 import { prepareOpenPencilRenderDocument } from "./openpencil-render-document.mjs";
+import { createSurfaceMutationBoundary } from "./surface-mutation-boundary.mjs";
+
+test("nested variant switches replace cloned instance artwork exactly", () => {
+  const source = { children: [
+    { id: "mark", type: "frame", width: 20, height: 20,
+      properties: { state: { type: "enum", values: ["idle", "busy"], default: "idle" } },
+      variantSet: { properties: ["state"], variants: [
+        { when: { state: "idle" }, ref: "mark" }, { when: { state: "busy" }, ref: "mark-busy" },
+      ] }, children: [{ id: "idle-art", type: "rectangle", width: 20, height: 20 }] },
+    { id: "mark-busy", type: "frame", width: 30, height: 24, fill: "#00ff00",
+      children: [{ id: "busy-art", type: "ellipse", width: 20, height: 20 }] },
+    { id: "row", type: "frame", width: 100, height: 40,
+      properties: { state: { type: "enum", values: ["idle", "busy"], default: "idle" } },
+      children: [{ id: "nested-mark", type: "ref", ref: "mark", bind: { state: "$props.state" } }] },
+    { id: "busy-row", type: "ref", ref: "row", props: { state: "busy" } },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const graph = createOpenPencilGraph(source, new Map(), prepared);
+  assert.equal(graph.getNode("busy-row/nested-mark").componentId, "mark-busy");
+  assert.equal(graph.getNode("busy-row/nested-mark").width, 30);
+  assert.equal(graph.getNode("busy-row/nested-mark").height, 24);
+  assert.ok(graph.getNode("busy-row/nested-mark").fills.length > 0);
+  assert.ok(graph.getNode("busy-row/nested-mark/busy-art"));
+  assert.equal(graph.getNode("busy-row/nested-mark/idle-art"), undefined);
+});
+
+test("a cumulative remote-font subset retires providers holding the earlier face", () => {
+  const family = `Canvas cumulative subset ${Date.now()}`;
+  const first = new ArrayBuffer(8);
+  const cumulative = new ArrayBuffer(12);
+  const firstRegistrations = [];
+  const firstProvider = {
+    registerFont(bytes, registeredFamily) {
+      firstRegistrations.push({ bytes, family: registeredFamily });
+    },
+  };
+  const replacementRegistrations = [];
+  const replacementProvider = {
+    registerFont(bytes, registeredFamily) {
+      replacementRegistrations.push({ bytes, family: registeredFamily });
+    },
+  };
+
+  fontManager.attachProvider({}, firstProvider);
+  try {
+    fontManager.markLoaded(family, "Regular", first);
+    fontManager.markLoaded(family, "Regular", cumulative);
+
+    assert.equal(fontManager.isProviderCurrent(firstProvider), false);
+    assert.deepEqual(firstRegistrations, [{ bytes: first, family }]);
+
+    fontManager.attachProvider({}, replacementProvider);
+    assert.equal(fontManager.isProviderCurrent(replacementProvider), true);
+    assert.deepEqual(replacementRegistrations, [{ bytes: cumulative, family }]);
+  } finally {
+    fontManager.detachProvider(firstProvider);
+    fontManager.detachProvider(replacementProvider);
+  }
+});
+
+test("renderer and resolver requests for one font face share the in-flight source load", async () => {
+  const family = `Canvas concurrent font ${Date.now()}`;
+  const fontData = new ArrayBuffer(16);
+  let release;
+  let loads = 0;
+  fontManager.setHostFontLoader(async (requestedFamily) => {
+    if (requestedFamily !== family) return null;
+    loads += 1;
+    await new Promise((resolve) => { release = resolve; });
+    return fontData;
+  });
+  try {
+    const first = fontManager.loadFont(family, "Regular");
+    const second = fontManager.loadLocalFont(family, "Regular");
+    assert.equal(loads, 1);
+    release();
+    assert.deepEqual(await Promise.all([first, second]), [fontData, fontData]);
+  } finally {
+    fontManager.setHostFontLoader(null);
+  }
+});
+
+test("references inherit root paint from ordinary Canvas frames without a legacy reusable flag", () => {
+  const graph = createOpenPencilGraph({ children: [
+    { id: "instance", type: "ref", ref: "source", x: 20, y: 280, opacity: 0.5 },
+    { id: "source", type: "frame", layout: "none", width: 300, height: 70, fill: "#0B4A6F", children: [] },
+  ] });
+  const source = graph.getNode("source");
+  const instance = graph.getNode("instance");
+  assert.equal(source.type, "FRAME");
+  assert.deepEqual(instance.fills, source.fills);
+  assert.notEqual(instance.fills, source.fills);
+  assert.equal(instance.x, 20);
+  assert.equal(instance.y, 280);
+  assert.equal(instance.opacity, 0.5);
+});
+
+test("component instances apply resolved root gaps without losing inherited or explicit spacing", () => {
+  const source = {
+    axes: { appearance: { modes: [{ name: "light" }, { name: "dark" }] } },
+    variables: {
+      spacing: { tokenType: "number", cascade: [{ value: 12 }, { value: 20, when: { appearance: "dark" } }] },
+    },
+    children: [
+      { id: "pair", type: "frame", layout: "horizontal", width: "fit_content", height: 20,
+        gap: "${spacing}", children: [
+          { id: "first", type: "rectangle", width: 20, height: 20 },
+          { id: "second", type: "rectangle", width: 20, height: 20 },
+        ] },
+      { id: "inherited", type: "ref", ref: "pair" },
+      { id: "fixed", type: "ref", ref: "pair", gap: 8 },
+      { id: "zero", type: "ref", ref: "pair", gap: 0 },
+      { id: "dark", type: "frame", layout: "vertical", modes: { appearance: "dark" }, children: [
+        { id: "dark-instance", type: "ref", ref: "pair" },
+      ] },
+    ],
+  };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const graph = createOpenPencilGraph(source, new Map(), prepared);
+
+  for (const [id, expectedGap] of [["pair", 12], ["inherited", 12], ["fixed", 8], ["zero", 0], ["dark-instance", 20]]) {
+    const parent = graph.getNode(id);
+    const first = graph.getNode(parent.childIds[0]);
+    const second = graph.getNode(parent.childIds[1]);
+    assert.equal(parent.itemSpacing, expectedGap, id);
+    assert.equal(second.x - first.x - first.width, expectedGap, `${id} child positions`);
+  }
+  assert.equal(source.children[1].gap, undefined);
+});
+
+test("compatibility review recognizes ordinary local ref targets as native components", () => {
+  const children = [{
+    id: "header",
+    type: "frame",
+    width: 393,
+    height: 56,
+    children: [{ id: "header-title", type: "text", content: "Title", fill: "#111111" }],
+  }];
+  for (let index = 0; index < 9; index += 1) {
+    children.push({ id: `header-${index}`, type: "ref", ref: "header", x: index * 420, y: 100 });
+  }
+
+  assert.deepEqual(analyzeOpenPencilCompatibility({ children }), []);
+  children.push({ id: "missing-instance", type: "ref", ref: "missing" });
+  assert.deepEqual(analyzeOpenPencilCompatibility({ children }).map((issue) => issue.nodeId), ["missing-instance"]);
+});
+
+test("ordinary graph creation still expands external component instances", () => {
+  const graph = createOpenPencilGraph({ children: [
+    {
+      id: "component",
+      type: "frame",
+      width: 200,
+      height: 80,
+      children: [{ id: "label", type: "text", content: "Original", fontSize: 16 }],
+    },
+    { id: "instance", type: "ref", ref: "component", x: 300, y: 0 },
+  ] });
+
+  assert.equal(graph.getNode("instance").childIds.length, 1);
+  assert.equal(graph.getNode(graph.getNode("instance").childIds[0]).componentId, "label");
+});
+
+test("deferred graph creation keeps definitions complete and external instances compact", () => {
+  const graph = createOpenPencilGraph({ children: [
+    {
+      id: "component",
+      type: "frame",
+      width: 200,
+      height: 80,
+      children: [
+        {
+          id: "nested-component",
+          type: "frame",
+          width: 120,
+          height: 40,
+          children: [{ id: "nested-label", type: "text", content: "Nested", fontSize: 16 }],
+        },
+        { id: "definition-instance", type: "ref", ref: "nested-component" },
+      ],
+    },
+    { id: "external-instance", type: "ref", ref: "component", x: 300, y: 0 },
+  ] }, new Map(), null, { deferExternalInstances: true });
+
+  assert.equal(graph.getNode("external-instance").childIds.length, 0);
+  assert.equal(graph.getNode("definition-instance").childIds.length, 1);
+  assert.equal(
+    graph.getNode(graph.getNode("definition-instance").childIds[0]).componentId,
+    "nested-label",
+  );
+});
+
+test("deferred graph creation terminates when a definition references an empty component", () => {
+  const graph = createOpenPencilGraph({ children: [
+    { id: "empty-component", type: "frame", width: 20, height: 20, children: [] },
+    {
+      id: "parent-component",
+      type: "frame",
+      width: 100,
+      height: 100,
+      children: [{ id: "empty-definition-instance", type: "ref", ref: "empty-component" }],
+    },
+    { id: "external-instance", type: "ref", ref: "parent-component" },
+  ] }, new Map(), null, { deferExternalInstances: true });
+
+  assert.equal(graph.getNode("empty-definition-instance").childIds.length, 0);
+  assert.equal(graph.getNode("external-instance").childIds.length, 0);
+});
+
+test("hydrating a deferred instance restores canonical descendants and authored overrides", () => {
+  const document = { children: [
+    {
+      id: "component",
+      type: "frame",
+      layout: "vertical",
+      width: 200,
+      height: 80,
+      children: [{ id: "label", type: "text", content: "Original", fontSize: 16 }],
+    },
+    {
+      id: "instance",
+      type: "ref",
+      ref: "component",
+      x: 300,
+      y: 0,
+      descendants: { label: { content: "Overridden" } },
+    },
+  ] };
+  const graph = createOpenPencilGraph(document, new Map(), null, {
+    deferExternalInstances: true,
+  });
+
+  assert.equal(graph.getNode("instance").childIds.length, 0);
+  assert.deepEqual(hydrateOpenPencilGraphInstances(graph, document, ["instance"]), ["instance"]);
+  const child = graph.getNode(graph.getNode("instance").childIds[0]);
+  assert.equal(child.componentId, "label");
+  assert.equal(child.id, "instance/label");
+  assert.equal(child.text, "Overridden");
+  assert.deepEqual(hydrateOpenPencilGraphInstances(graph, document, ["instance"]), []);
+});
+
+test("bound text preserves a component's fixed-height instance axis after font measurement", () => {
+  const source = { children: [
+    {
+      id: "chip",
+      type: "frame",
+      layout: "horizontal",
+      width: "fit_content",
+      height: 32,
+      padding: [0, 14],
+      gap: 6,
+      alignItems: "center",
+      properties: { label: { type: "string", default: "All" } },
+      children: [
+        {
+          id: "label",
+          type: "text",
+          content: "All",
+          fontSize: 16,
+          lineHeight: 1.2,
+          bind: { content: "$props.label" },
+        },
+        { id: "count", type: "frame", layout: "horizontal", width: 20, height: 20 },
+      ],
+    },
+    { id: "instance", type: "ref", ref: "chip", props: { label: "Kaneshie Market" } },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const graph = createOpenPencilGraph(source, new Map(), prepared, {
+    deferExternalInstances: true,
+  });
+
+  graph.updateNode("label", { width: 29.25, height: 19 });
+  hydrateOpenPencilGraphInstances(graph, prepared.document, ["instance"]);
+
+  const instance = graph.getNode("instance");
+  assert.equal(instance.primaryAxisSizing, "HUG");
+  assert.equal(instance.counterAxisSizing, "FIXED");
+  assert.equal(instance.height, 32);
+  assert.ok(instance.width > graph.getNode("chip").width);
+});
+
+test("nested fixed-width header and footer instances keep their widths after bound text is measured", () => {
+  const source = { version: "2.17", children: [
+    {
+      id: "component-library", type: "frame", layout: "none", width: 500, height: 300,
+      children: [
+        {
+          id: "header", type: "frame", layout: "horizontal", width: 393, height: 56,
+          padding: [0, 8], alignItems: "center",
+          properties: { title: { type: "string", default: "Title" } },
+          children: [
+            { id: "left", type: "frame", layout: "horizontal", width: 96, height: 44, children: [] },
+            { id: "center", type: "frame", layout: "horizontal", width: "fill_container", height: "fit_content", justifyContent: "center", children: [
+              { id: "title", type: "text", content: "Title", bind: { content: "$props.title" }, textGrowth: "auto", fontSize: 17, fill: "#222222" },
+            ] },
+            { id: "right", type: "frame", layout: "horizontal", width: 96, height: 44, children: [] },
+          ],
+        },
+        {
+          id: "footer", type: "frame", layout: "vertical", width: 393, height: "fit_content", padding: [12, 16, 34, 16],
+          properties: { label: { type: "string", default: "Continue" } },
+          children: [{ id: "button", type: "frame", layout: "horizontal", width: "fill_container", height: 50, justifyContent: "center", children: [
+            { id: "button-label", type: "text", content: "Continue", bind: { content: "$props.label" }, textGrowth: "auto", fontSize: 17, fill: "#ffffff" },
+          ] }],
+        },
+      ],
+    },
+    { id: "screen", type: "frame", layout: "vertical", width: 393, height: 852, children: [
+      { id: "screen-header", type: "ref", ref: "header", props: { title: "Mark attendance" } },
+      { id: "screen-footer", type: "ref", ref: "footer", props: { label: "Save attendance" } },
+    ] },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const graph = createOpenPencilGraph(source, new Map(), prepared, { deferExternalInstances: true });
+
+  graph.updateNode("title", { width: 140, height: 24 });
+  graph.updateNode("button-label", { width: 138, height: 24 });
+  hydrateOpenPencilGraphInstances(graph, prepared.document, ["screen-header", "screen-footer"]);
+
+  assert.equal(graph.getNode("screen-header").width, 393);
+  assert.equal(graph.getNode("screen-header/center").width, 185);
+  assert.equal(graph.getNode("screen-footer").width, 393);
+  assert.equal(graph.getNode("screen-footer/button").width, 361);
+});
+
+test("batch hydration lays out shared fit-content ancestors once without changing final bounds", () => {
+  const instanceIds = Array.from({ length: 48 }, (_, index) => `row-${index}`);
+  const source = { children: [
+    { id: "library", type: "frame", layout: "none", width: 400, height: 100, children: [
+      { id: "row-definition", type: "frame", layout: "horizontal", width: "fit_content", height: 40,
+        padding: [0, 12], properties: { label: { type: "string", default: "Row" } }, children: [
+          { id: "row-label", type: "text", content: "Row", bind: { content: "$props.label" }, fontSize: 16 },
+        ] },
+    ] },
+    { id: "area", type: "frame", layout: "vertical", width: "fit_content", height: "fit_content", children: [
+      { id: "section", type: "frame", layout: "vertical", width: "fit_content", height: "fit_content",
+        children: instanceIds.map((id, index) => ({ id, type: "ref", ref: "row-definition", props: { label: `Row ${index} with varying text` } })),
+      },
+    ] },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const baseline = createOpenPencilGraph(source, new Map(), prepared, { deferExternalInstances: true });
+  const batched = createOpenPencilGraph(source, new Map(), prepared, { deferExternalInstances: true });
+  const hydrated = hydrateCanvasSceneGraphInstances(baseline, prepared.document, instanceIds);
+  for (const instanceId of hydrated) {
+    computeAllLayouts(baseline, instanceId);
+    let node = baseline.getNode(instanceId);
+    while (node?.parentId) {
+      node = baseline.getNode(node.parentId);
+      if (node) computeLayout(baseline, node.id);
+    }
+  }
+
+  const performanceStore = globalThis.__penkraPerformance ??= {};
+  const previousMonitor = performanceStore.canvas;
+  const records = [];
+  performanceStore.canvas = { record: (name, _duration, details) => records.push({ name, details }) };
+  try {
+    assert.deepEqual(hydrateOpenPencilGraphInstances(batched, prepared.document, instanceIds), hydrated);
+  } finally {
+    if (previousMonitor) performanceStore.canvas = previousMonitor;
+    else delete performanceStore.canvas;
+  }
+
+  const authoredIds = [...baseline.nodes.keys()].filter((id) => !id.startsWith("0:")).sort();
+  const baselineBounds = authoredIds.map((id) => [id, baseline.getAbsoluteBounds(id)]);
+  const batchedBounds = authoredIds.map((id) => [id, batched.getAbsoluteBounds(id)]);
+  const differences = batchedBounds.flatMap(([id, bounds], index) => {
+    const [baselineId, baselineValue] = baselineBounds[index];
+    return id === baselineId && JSON.stringify(bounds) === JSON.stringify(baselineValue)
+      ? [] : [{ id, bounds, baselineId, baselineValue }];
+  });
+  assert.deepEqual(differences.slice(0, 10), []);
+  const layout = records.find((entry) => entry.name === "engine.graph.hydrate-ancestor-layout")?.details;
+  assert.equal(layout.ancestorCalls, layout.distinctAncestors);
+  assert.ok(layout.ancestorCalls < hydrated.length);
+});
+
+test("fixed-size instance hydration does not recompute unchanged ancestor layouts", () => {
+  const source = { children: [
+    { id: "source", type: "frame", layout: "horizontal", width: 100, height: 40,
+      children: [{ id: "label", type: "text", content: "Fixed", fontSize: 14 }] },
+    { id: "area", type: "frame", layout: "vertical", width: 300, height: 300,
+      children: [{ id: "row", type: "ref", ref: "source", width: 100, height: 40 }] },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const graph = createOpenPencilGraph(source, new Map(), prepared, { deferExternalInstances: true });
+  const before = graph.getAbsoluteBounds("row");
+  const performanceStore = globalThis.__penkraPerformance ??= {};
+  const previousMonitor = performanceStore.canvas;
+  const records = [];
+  performanceStore.canvas = { record: (name, _duration, details) => records.push({ name, details }) };
+  try {
+    assert.deepEqual(hydrateOpenPencilGraphInstances(graph, prepared.document, ["row"]), ["row"]);
+  } finally {
+    if (previousMonitor) performanceStore.canvas = previousMonitor;
+    else delete performanceStore.canvas;
+  }
+  assert.deepEqual(graph.getAbsoluteBounds("row"), before);
+  assert.ok(graph.getNode("row/label"));
+  assert.equal(records.find((entry) => entry.name === "engine.graph.hydrate-ancestor-layout")?.details.ancestorCalls, 0);
+});
+
+test("an intrinsic instance resize stops layout propagation at its fixed-size parent", () => {
+  const source = { children: [
+    { id: "source", type: "frame", layout: "horizontal", width: "fit_content", height: 40,
+      properties: { label: { type: "string", default: "Short" } }, children: [
+        { id: "label", type: "text", content: "Short", fontSize: 16, bind: { content: "$props.label" } },
+      ] },
+    { id: "area", type: "frame", layout: "vertical", width: 400, height: 300, children: [
+      { id: "section", type: "frame", layout: "vertical", width: 300, height: 200, children: [
+        { id: "row", type: "ref", ref: "source", props: { label: "A much longer label" } },
+      ] },
+    ] },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const graph = createOpenPencilGraph(source, new Map(), prepared, { deferExternalInstances: true });
+  const initialRowWidth = graph.getNode("row").width;
+  const areaBefore = graph.getAbsoluteBounds("area");
+  const performanceStore = globalThis.__penkraPerformance ??= {};
+  const previousMonitor = performanceStore.canvas;
+  const records = [];
+  performanceStore.canvas = { record: (name, _duration, details) => records.push({ name, details }) };
+  try {
+    hydrateOpenPencilGraphInstances(graph, prepared.document, ["row"]);
+  } finally {
+    if (previousMonitor) performanceStore.canvas = previousMonitor;
+    else delete performanceStore.canvas;
+  }
+  assert.notEqual(graph.getNode("row").width, initialRowWidth);
+  assert.deepEqual(graph.getAbsoluteBounds("area"), areaBefore);
+  const layout = records.find((entry) => entry.name === "engine.graph.hydrate-ancestor-layout")?.details;
+  assert.equal(layout.ancestorCalls, 1);
+  assert.equal(layout.topAncestors[0].id, "section");
+});
+
+test("bound text retains intentionally hug-height component instances", () => {
+  const document = { children: [
+    {
+      id: "badge",
+      type: "frame",
+      layout: "horizontal",
+      width: "fit_content",
+      height: "fit_content",
+      padding: [4, 8],
+      properties: { label: { type: "string", default: "A" } },
+      children: [{
+        id: "badge-label",
+        type: "text",
+        content: "A",
+        fontSize: 16,
+        lineHeight: 1.2,
+        bind: { content: "$props.label" },
+      }],
+    },
+    { id: "badge-instance", type: "ref", ref: "badge", props: { label: "Two lines" } },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(document);
+  const graph = createOpenPencilGraph(document, new Map(), prepared, {
+    deferExternalInstances: true,
+  });
+
+  graph.updateNode("badge-label", { width: 8, height: 19 });
+  hydrateOpenPencilGraphInstances(graph, prepared.document, ["badge-instance"]);
+
+  const instance = graph.getNode("badge-instance");
+  assert.equal(instance.primaryAxisSizing, "HUG");
+  assert.equal(instance.counterAxisSizing, "HUG");
+  assert.ok(instance.height >= 27);
+});
+
+test("viewport hydration expands only visible external instances", () => {
+  const document = { children: [
+    {
+      id: "component",
+      type: "frame",
+      width: 200,
+      height: 80,
+      children: [{ id: "label", type: "text", content: "Visible detail", fontSize: 16 }],
+    },
+    { id: "visible-instance", type: "ref", ref: "component", x: 40, y: 40 },
+    { id: "offscreen-instance", type: "ref", ref: "component", x: 4000, y: 40 },
+  ] };
+  const editor = createOpenPencilEditor(document, {
+    deferExternalInstances: true,
+    getViewportSize: () => ({ width: 800, height: 600 }),
+  });
+  const hydrator = createOpenPencilInstanceHydrator({
+    editor,
+    document,
+    getViewportSize: () => ({ width: 800, height: 600 }),
+  });
+
+  assert.deepEqual(hydrator.hydrateVisible(), ["visible-instance"]);
+  assert.equal(editor.graph.getNode("visible-instance").childIds.length, 1);
+  assert.equal(editor.graph.getNode("offscreen-instance").childIds.length, 0);
+});
+
+test("hydration requests one render without scheduling a global component sync", async () => {
+  const document = { children: [
+    {
+      id: "component",
+      type: "frame",
+      reusable: true,
+      width: 200,
+      height: 80,
+      children: [{ id: "label", type: "text", content: "Original", fontSize: 16 }],
+    },
+    { id: "instance", type: "ref", ref: "component", x: 40, y: 40 },
+  ] };
+  const editor = createOpenPencilEditor(document, {
+    deferExternalInstances: true,
+    getViewportSize: () => ({ width: 800, height: 600 }),
+  });
+  const hydrator = createOpenPencilInstanceHydrator({
+    editor,
+    document,
+    getViewportSize: () => ({ width: 800, height: 600 }),
+  });
+  const beforeHydration = editor.state.sceneVersion;
+  let authoredEvents = 0;
+  editor.onEditorEvent("node:created", () => authoredEvents++);
+  editor.onEditorEvent("node:updated", () => authoredEvents++);
+  assert.deepEqual(hydrator.hydrateVisible(), ["instance"]);
+  await Promise.resolve();
+  assert.equal(editor.state.sceneVersion, beforeHydration + 1);
+  assert.equal(authoredEvents, 0);
+  assert.equal(editor.graph.getNode("instance").childIds.length, 1);
+
+  const beforeAuthorEdit = editor.state.sceneVersion;
+  editor.graph.updateNode("label", { text: "Changed" });
+  await Promise.resolve();
+  assert.ok(editor.state.sceneVersion > beforeAuthorEdit + 1);
+  assert.ok(authoredEvents > 0);
+});
+
+test("viewport hydration follows the renderer detail rule at fit-all and editing zooms", () => {
+  const children = Array.from({ length: 40 }, (_, index) => ({
+    id: `detail-${index}`,
+    type: "rectangle",
+    x: index % 8 * 10,
+    y: Math.floor(index / 8) * 10,
+    width: 8,
+    height: 8,
+  }));
+  const document = { children: [
+    { id: "component", type: "frame", width: 100, height: 100, children },
+    { id: "instance", type: "ref", ref: "component", x: 10, y: 10 },
+  ] };
+  const editor = createOpenPencilEditor(document, {
+    deferExternalInstances: true,
+    getViewportSize: () => ({ width: 800, height: 600 }),
+  });
+  const hydrator = createOpenPencilInstanceHydrator({
+    editor,
+    document,
+    getViewportSize: () => ({ width: 800, height: 600 }),
+  });
+
+  editor.state.zoom = 0.01;
+  assert.deepEqual(hydrator.hydrateVisible(), []);
+  assert.equal(editor.graph.getNode("instance").childIds.length, 0);
+  editor.state.zoom = 0.3;
+  assert.deepEqual(hydrator.hydrateVisible(), ["instance"]);
+  assert.equal(editor.graph.getNode("instance").childIds.length, 40);
+});
+
+test("a deferred refresh preserves hydrated detail without expanding untouched instances", () => {
+  const source = { children: [
+    {
+      id: "component",
+      type: "frame",
+      width: 200,
+      height: 80,
+      children: [{ id: "label", type: "text", content: "Original", fontSize: 16 }],
+    },
+    {
+      id: "hydrated-instance",
+      type: "ref",
+      ref: "component",
+      descendants: { label: { content: "Before refresh" } },
+    },
+    { id: "compact-instance", type: "ref", ref: "component", x: 500 },
+  ] };
+  const editor = createOpenPencilEditor(source, { deferExternalInstances: true });
+  hydrateOpenPencilGraphInstances(editor.graph, source, ["hydrated-instance"]);
+
+  const refreshed = structuredClone(source);
+  refreshed.children[1].descendants.label.content = "After refresh";
+  refreshOpenPencilEditor(editor, refreshed, "hydrated-instance", new Map(), null, {
+    deferExternalInstances: true,
+    hydrateInstanceIds: ["hydrated-instance"],
+  });
+
+  assert.equal(editor.graph.getNode("hydrated-instance/label").text, "After refresh");
+  assert.equal(editor.graph.getNode("compact-instance").childIds.length, 0);
+  assert.deepEqual([...editor.state.selectedIds], ["hydrated-instance"]);
+});
+
+test("a deferred native component refresh updates hydrated source structure and preserves instance props", () => {
+  const source = { children: [
+    {
+      id: "component",
+      type: "frame",
+      width: 240,
+      height: 64,
+      properties: { label: { type: "string", default: "Default" } },
+      children: [{
+        id: "label",
+        type: "text",
+        content: "",
+        bind: { content: "$props.label" },
+        fill: "#111111",
+      }],
+    },
+    { id: "hydrated-instance", type: "ref", ref: "component", props: { label: "Account" } },
+    { id: "compact-instance", type: "ref", ref: "component", props: { label: "Settings" }, x: 500 },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const editor = createOpenPencilEditor(prepared.document, { deferExternalInstances: true });
+  hydrateOpenPencilGraphInstances(editor.graph, prepared.document, ["hydrated-instance"]);
+  assert.equal(editor.graph.getNode("hydrated-instance/label").text, "Account");
+
+  const refreshed = structuredClone(source);
+  refreshed.children[0].children.push({ id: "rule", type: "rectangle", width: 240, height: 1, fill: "#CCCCCC" });
+  const refreshedPrepared = prepareOpenPencilRenderDocument(refreshed);
+  refreshOpenPencilEditor(editor, refreshedPrepared.document, "hydrated-instance", new Map(), null, {
+    deferExternalInstances: true,
+    hydrateInstanceIds: ["hydrated-instance"],
+  });
+
+  assert.equal(editor.graph.getNode("hydrated-instance/label").text, "Account");
+  assert.ok(editor.graph.getNode("hydrated-instance/rule"));
+  assert.equal(editor.graph.getNode("compact-instance").childIds.length, 0);
+});
+
+test("a remote component refresh cannot echo renderer lifecycle events as authored updates", () => {
+  const source = { children: [
+    {
+      id: "component",
+      type: "frame",
+      width: 200,
+      height: 80,
+      children: [{ id: "label", type: "text", content: "Before", fontSize: 16 }],
+    },
+    { id: "instance", type: "ref", ref: "component", x: 40, y: 40 },
+  ] };
+  const refreshed = structuredClone(source);
+  refreshed.children[0].children[0].content = "After";
+  refreshed.children[0].children.push({
+    id: "icon",
+    type: "rectangle",
+    width: 16,
+    height: 16,
+    fill: "#2563EB",
+  });
+
+  const editor = createOpenPencilEditor(source, { deferExternalInstances: true });
+  hydrateOpenPencilGraphInstances(editor.graph, source, ["instance"]);
+  const authored = [];
+  const boundary = createSurfaceMutationBoundary((mutations) => authored.push(...mutations));
+  editor.onEditorEvent("node:created", (node) => boundary.emit([{
+    kind: "insert-node",
+    node: { id: node.id },
+  }]));
+  editor.onEditorEvent("node:deleted", (nodeId) => boundary.emit([{ kind: "delete-node", nodeId }]));
+  editor.onEditorEvent("node:updated", (nodeId) => boundary.emit([{
+    kind: "set-property",
+    nodeId,
+    property: "content",
+    value: "renderer-derived",
+  }]));
+
+  boundary.runRendererSync(() => refreshOpenPencilEditor(
+    editor,
+    refreshed,
+    "instance",
+    new Map(),
+    null,
+    { deferExternalInstances: true, hydrateInstanceIds: ["instance"] },
+  ));
+
+  assert.deepEqual(authored, []);
+  assert.equal(editor.graph.getNode("label").text, "After");
+  assert.ok(editor.graph.getNode("icon"));
+});
+
+test("solid fill and stroke paint opacity multiply color alpha", () => {
+  const paint = { type: "color", color: "#33669980", opacity: 0.5 };
+  const graph = createOpenPencilGraph({ children: [{ id: "paint", type: "rectangle", width: 100, height: 100,
+    fill: paint, stroke: { fill: paint, width: 8 },
+  }] });
+  const node = graph.getNode("paint");
+  assert.equal(node.fills[0].opacity, 128 / 255 * 0.5);
+  assert.equal(node.strokes[0].opacity, 128 / 255 * 0.5);
+  assert.equal(node.fills[0].color.a, 1);
+  assert.equal(node.strokes[0].color.a, 1);
+});
+
+test("Canvas stroke descriptors reach the graph as strokes, not nested fill objects", () => {
+  const graph = createOpenPencilGraph({ children: [{ id: "dash-probe", type: "path", width: 300, height: 120, geometry: "M20 20 H260 V100", viewBox: [0, 0, 300, 120], stroke: { fill: "#F4A261", width: 8, dash: [12, 12], cap: "round", join: "bevel" } }] });
+  const node = graph.getNode("dash-probe");
+  assert.equal(node.strokes.length, 1);
+  assert.equal(node.strokes[0].weight, 8);
+  assert.deepEqual(node.strokes[0].dashPattern, [12, 12]);
+  assert.equal(node.strokeCap, "ROUND");
+  assert.equal(node.strokeJoin, "BEVEL");
+});
+
+test("renderer dash normalization repeats odd lists and removes all-zero effects", () => {
+  for (const [dash, expected] of [[[12], [12, 12]], [[0, 0], []], [[0, 12], [0, 12]]]) {
+    const graph = createOpenPencilGraph({ children: [{ id: "probe", type: "path", width: 100, height: 40, geometry: "M10 20 H90", viewBox: [0, 0, 100, 40], stroke: { fill: "#123456", width: 8, dash } }] });
+    assert.deepEqual(graph.getNode("probe").strokes[0].dashPattern, expected);
+  }
+});
+
+test("Material Symbols retain their authored box in auto layout", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    children: [{
+      id: "row",
+      type: "frame",
+      layout: "horizontal",
+      width: 300,
+      height: 50,
+      gap: 10,
+      children: [
+        {
+          id: "spinner",
+          type: "icon",
+          library: "Material Symbols Rounded",
+          icon: "progress_activity",
+          width: 13,
+          height: 13,
+          fill: "#98A2AE",
+        },
+        {
+          id: "label",
+          type: "text",
+          content: "Running",
+          width: 60,
+          height: 20,
+          fontSize: 13,
+          textGrowth: "fixed-width",
+        },
+      ],
+    }],
+  });
+
+  const spinner = graph.getNode("spinner");
+  assert.equal(spinner.width, 13);
+  assert.equal(spinner.height, 13);
+  assert.equal(spinner.textAutoResize, "NONE");
+  assert.equal(graph.getNode("label").x, 23);
+});
+
+test("filled Phosphor icons preserve every implicitly closed SVG subpath", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    children: [{
+      id: "spinner",
+      type: "icon",
+      library: "phosphor",
+      icon: "spinner-gap",
+      width: 24,
+      height: 24,
+      fill: "#98A2AE",
+    }],
+  });
+
+  const spinner = graph.getNode("spinner");
+  assert.equal(spinner.type, "VECTOR");
+  assert.equal(spinner.vectorNetwork.regions.length, 1);
+  assert.equal(spinner.vectorNetwork.regions[0].loops.length, 7);
+  assert.ok(spinner.vectorNetwork.vertices.length > 40);
+});
 import { preparePencilScriptRuntime } from "./pencil-script-runtime.mjs";
 
 test("binds imported image bytes to their lossless Pencil URL fill", () => {
@@ -54,6 +843,178 @@ test("binds imported image bytes to their lossless Pencil URL fill", () => {
   );
 });
 
+test("path geometry uses its own tight viewBox before node placement and sizing", () => {
+  const graph = createOpenPencilGraph({ version: "2.17", children: [
+    { id: "scaled", type: "path", x: 30, y: 40, width: 20, height: 20,
+      geometry: "M 10 10 L 58 10 L 58 58 L 10 58 Z" },
+    { id: "offset", type: "path", x: 15, y: 17, width: 48, height: 48,
+      geometry: "M 10 10 L 58 10 L 58 58 L 10 58 Z" },
+    { id: "explicit", type: "path", x: 11, y: 13, width: 20, height: 20,
+      viewBox: [0, 0, 48, 48], geometry: "M 10 10 L 58 10 L 58 58 L 10 58 Z" },
+    { id: "curve", type: "path", width: 20, height: 20,
+      geometry: "M 10 10 C 20 40 40 40 50 10" },
+  ] });
+  const bounds = (id) => {
+    const vertices = graph.getNode(id).vectorNetwork.vertices;
+    return [Math.min(...vertices.map((v) => v.x)), Math.max(...vertices.map((v) => v.x)),
+      Math.min(...vertices.map((v) => v.y)), Math.max(...vertices.map((v) => v.y))];
+  };
+  assert.deepEqual(bounds("scaled"), [0, 20, 0, 20]);
+  assert.deepEqual(bounds("offset"), [0, 48, 0, 48]);
+  assert.equal(graph.getNode("offset").x, 15);
+  assert.equal(graph.getNode("offset").y, 17);
+  for (const [actual, expected] of bounds("explicit").map((value, index) => [value,
+    [10 / 48 * 20, 58 / 48 * 20, 10 / 48 * 20, 58 / 48 * 20][index]])) {
+    assert.ok(Math.abs(actual - expected) < 1e-9);
+  }
+  // The curve's apex is above its endpoints; fitting uses cubic extrema, not vertex bounds.
+  assert.equal(graph.getNode("curve").vectorNetwork.vertices[0].y, 0);
+  assert.equal(graph.getNode("curve").vectorNetwork.vertices.at(-1).y, 0);
+});
+
+test("image paints hydrate component instances without replacing descendant overrides", () => {
+  const hash = "e".repeat(64);
+  const bytes = new Uint8Array([1, 2, 3]);
+  const graph = createOpenPencilGraph({ version: "2.17", children: [
+    { id: "source", type: "frame", reusable: true, width: 100, height: 40,
+      children: [{ id: "image", type: "rectangle", width: 20, height: 20,
+        fill: { type: "image", url: "images/icon.svg", mode: "fit" } }] },
+    { id: "instance", type: "ref", ref: "source" },
+    { id: "overridden", type: "ref", ref: "source", descendants: {
+      image: { fill: "#ff0000" },
+    } },
+    { id: "image-override", type: "ref", ref: "source", descendants: {
+      image: { fill: { type: "image", url: "images/other.svg", mode: "stretch" } },
+    } },
+  ] }, new Map([
+    ["images/icon.svg", { sha256: hash, bytes }],
+    ["images/other.svg", { sha256: "d".repeat(64), bytes }],
+  ]));
+  assert.equal(graph.getNode("image").fills[0].imageHash, hash);
+  assert.equal(graph.getNode("instance/image").fills[0].imageHash, hash);
+  assert.notEqual(graph.getNode("overridden/image").fills[0].imageHash, hash);
+  assert.equal(graph.getNode("image-override/image").fills[0].imageHash, "d".repeat(64));
+  assert.equal(graph.getNode("image-override/image").fills[0].imageScaleMode, "STRETCH");
+});
+
+test("late image assets update the current graph and future component clones without authored edits", () => {
+  const source = { version: "2.17", children: [
+    { id: "source", type: "frame", width: 100, height: 40, children: [
+      { id: "art", type: "rectangle", width: 20, height: 20,
+        fill: { type: "image", url: "images/art.png", mode: "fit" } },
+    ] },
+    { id: "first", type: "ref", ref: "source" },
+    { id: "second", type: "ref", ref: "source" },
+  ] };
+  const assets = new Map();
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const editor = createOpenPencilEditor(source, {
+    assets, preparedDocument: prepared, deferExternalInstances: true,
+  });
+  const graph = editor.graph;
+  const authoredUpdates = [];
+  editor.onEditorEvent("node:updated", (id) => authoredUpdates.push(id));
+  editor.runDerivedGraphMutation(() =>
+    hydrateOpenPencilGraphInstances(graph, prepared.document, ["first"]));
+  assert.equal(graph.getNode("first/art").fills[0].visible, false);
+  assets.set("images/art.png", { sha256: "a".repeat(64), bytes: new Uint8Array([1]) });
+  assert.equal(refreshOpenPencilImageAssets(editor, prepared.document, assets), 2);
+  assert.equal(editor.graph, graph);
+  assert.deepEqual(authoredUpdates, []);
+  assert.equal(graph.getNode("art").fills[0].imageHash, "a".repeat(64));
+  assert.equal(graph.getNode("first/art").fills[0].imageHash, "a".repeat(64));
+  editor.runDerivedGraphMutation(() =>
+    hydrateOpenPencilGraphInstances(graph, prepared.document, ["second"]));
+  assert.equal(graph.getNode("second/art").fills[0].imageHash, "a".repeat(64));
+  assets.set("images/art.png", { sha256: "b".repeat(64), bytes: new Uint8Array([2]) });
+  assert.equal(refreshOpenPencilImageAssets(editor, prepared.document, assets), 3);
+  assert.equal(graph.getNode("second/art").fills[0].imageHash, "b".repeat(64));
+  assets.delete("images/art.png");
+  assert.equal(refreshOpenPencilImageAssets(editor, prepared.document, assets), 3);
+  assert.equal(graph.getNode("second/art").fills[0].visible, false);
+});
+
+test("explicit fill_container ref width fills a vertical parent, not the 100px fallback", () => {
+  const graph = createOpenPencilGraph({ version: "2.17", children: [
+    { id: "source", type: "frame", reusable: true, width: "fit_content", height: 44,
+      layout: "row", children: [{ id: "label", type: "text", content: "Continue" }] },
+    { id: "screen", type: "frame", width: 353, height: 200, layout: "column", children: [
+      { id: "buttons", type: "frame", width: "fill_container", layout: "column", children: [
+        { id: "button", type: "ref", ref: "source", width: "fill_container" },
+      ] },
+    ] },
+  ] });
+  assert.equal(graph.getNode("buttons").width, 353);
+  assert.equal(graph.getNode("button").width, 353);
+  assert.equal(graph.getNode("button").primaryAxisSizing, "FILL");
+});
+
+test("deferred editor refs match export layout with fill width and conditional trailing pills", () => {
+  const source = { version: "2.17", children: [
+    { id: "heading", type: "frame", reusable: true, width: 316, height: 26,
+      layout: "horizontal", gap: 6, properties: { tag: { type: "enum", values: ["none", "end"], default: "none" } },
+      children: [
+        { id: "label", type: "text", content: "Outpatients", width: "fill_container", height: 20,
+          textGrowth: "fixed-width" },
+        { id: "pill", type: "frame", layout: "horizontal", width: 40, height: 20,
+          visible: { op: "eq", arg: { prop: "tag" }, value: "end" },
+          children: [{ id: "pill-text", type: "text", content: "End", width: 30, height: 18 }] },
+      ] },
+    { id: "board", type: "frame", width: 800, height: 300, children: [
+      { id: "card", type: "frame", width: 340, layout: "vertical", padding: [10, 12], children: [
+        { id: "instance", type: "ref", ref: "heading", width: "fill_container", props: { tag: "end" } },
+        { id: "plain", type: "ref", ref: "heading", width: "fill_container", props: { tag: "none" } },
+      ] },
+    ] },
+  ] };
+  const prepared = prepareOpenPencilRenderDocument(source);
+  const exported = createOpenPencilGraph(source, new Map(), prepared);
+  const editor = createOpenPencilEditor(source, { preparedDocument: prepared, deferExternalInstances: true });
+  hydrateOpenPencilGraphInstances(editor.graph, prepared.document, ["instance", "plain"]);
+  for (const id of ["instance", "instance/label", "instance/pill", "plain", "plain/label", "plain/pill"]) {
+    const actual = editor.graph.getNode(id);
+    const expected = exported.getNode(id);
+    assert.ok(actual && expected, id);
+    assert.deepEqual([actual.x, actual.y, actual.width, actual.height],
+      [expected.x, expected.y, expected.width, expected.height], id);
+  }
+  assert.ok(editor.graph.getNode("instance/pill").x + editor.graph.getNode("instance/pill").width <= 316);
+  assert.equal(editor.graph.getNode("plain/pill").visible, false);
+  assert.equal(editor.graph.getNode("plain/label").width, 316);
+});
+
+test("binds an SVG renderer cache without replacing its source asset", () => {
+  const sourceBytes = new TextEncoder().encode(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 101"><rect width="72" height="101" fill="#fff"/></svg>',
+  );
+  const renderBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const source = {
+    version: "2.17",
+    children: [{
+      id: "card",
+      type: "rectangle",
+      width: 72,
+      height: 101,
+      fill: { type: "image", url: "images/card.svg", mode: "fit" },
+    }],
+  };
+  const hash = "c".repeat(64);
+  const graph = createOpenPencilGraph(source, new Map([
+    ["images/card.svg", { path: "images/card.svg", mimeType: "image/svg+xml", sha256: hash, bytes: sourceBytes, renderBytes }],
+  ]));
+
+  assert.deepEqual(graph.images.get(hash), renderBytes);
+  assert.deepEqual(
+    { width: graph.vectorImages.get(hash).width, height: graph.vectorImages.get(hash).height },
+    { width: 72, height: 101 },
+  );
+  assert.equal(graph.getPages().length, 1);
+  assert.equal(graph.getPages(true).length, 2);
+  assert.equal(graph.getPages(true).at(-1).internalOnly, true);
+  assert.equal(graph.getNode("card").fills[0].imageHash, hash);
+  assert.equal(source.children[0].fill.url, "images/card.svg");
+});
+
 test("treats image fills as supported while their asset bytes are loading", () => {
   const source = {
     version: "2.17",
@@ -67,6 +1028,122 @@ test("treats image fills as supported while their asset bytes are loading", () =
   };
 
   assert.deepEqual(analyzeOpenPencilCompatibility(source), []);
+});
+
+test("Canvas rich-text marks reach OpenPencil character style runs", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    children: [{
+      id: "rich", type: "text", width: 400, height: 80, content: "Bold and marked",
+      fontFamily: "Inter", fontSize: 24, paragraphs: [{ from: 0, to: 15 }],
+      marks: [
+        { type: "weight", from: 0, to: 4, value: 700 },
+        { type: "fill", from: 0, to: 4, value: "#123456" },
+        { type: "underline", from: 9, to: 15, value: true },
+        { type: "strikethrough", from: 9, to: 15, value: true },
+        { type: "wordSpacing", from: 5, to: 8, value: 3 },
+      ],
+    }],
+  });
+  const runs = graph.getNode("rich").styleRuns;
+  assert.equal(runs[0].style.fontWeight, 700);
+  assert.deepEqual(runs[0].style.fills[0].color, { r: 0x12 / 255, g: 0x34 / 255, b: 0x56 / 255, a: 1 });
+  assert.equal(runs.find((run) => run.style.wordSpacing)?.style.wordSpacing, 3);
+  assert.deepEqual(runs.at(-1).style, { underline: true, strikethrough: true });
+});
+
+test("canonical named paragraph styles reach CanvasKit runs and marks override them", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    module: "web",
+    axes: {}, variables: {}, imports: {}, flows: [],
+    paragraphStyles: { body: { fontFamily: "Inter", fontSize: 20, fontWeight: 500, fill: "#123456" } },
+    children: [{
+      id: "styled", type: "text", width: 400, height: 80, content: "Styled",
+      paragraphs: [{ from: 0, to: 6, style: "body" }],
+      marks: [{ type: "weight", from: 0, to: 2, value: 700 }],
+    }],
+  });
+  const runs = graph.getNode("styled").styleRuns;
+  assert.equal(runs[0].style.fontWeight, 700);
+  assert.equal(runs.at(-1).style.fontWeight, 500);
+  assert.equal(runs.at(-1).style.fontSize, 20);
+  assert.deepEqual(runs.at(-1).style.fills[0].color, { r: 0x12 / 255, g: 0x34 / 255, b: 0x56 / 255, a: 1 });
+});
+
+test("whole-text named style reaches live graph without character marks", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17", module: "web", axes: {},
+    variables: { ink: { tokenType: "color", cascade: [{ value: "#123456" }] } },
+    paragraphStyles: { title: { fontSize: 22, fontWeight: 600, fill: "$ink" } },
+    children: [{ id: "title", type: "text", width: 200, height: 50, content: "Hello", style: "title", paragraphs: [{ from: 0, to: 5 }] }],
+  });
+  const runs = graph.getNode("title").styleRuns;
+  assert.equal(runs[0].style.fontSize, 22);
+  assert.equal(runs[0].style.fontWeight, 600);
+  assert.deepEqual(runs[0].style.fills[0].color, { r: 0x12 / 255, g: 0x34 / 255, b: 0x56 / 255, a: 1 });
+});
+
+test("component text instances keep named styles and resolve their own appearance mode", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    axes: { appearance: { modes: [{ name: "light" }, { name: "dark" }] } },
+    variables: { ink: { tokenType: "color", cascade: [{ value: "#111111" }, { value: "#eeeeee", when: { appearance: "dark" } }] } },
+    paragraphStyles: { title: { fontSize: 22, fill: "$ink" } },
+    children: [
+      { id: "component", type: "frame", width: 100, height: 40, children: [{ id: "label", type: "text", width: 80, height: 30, content: "Hi", style: "title", paragraphs: [{ from: 0, to: 2 }] }] },
+      { id: "instance", type: "ref", ref: "component", x: 200, modes: { appearance: "dark" } },
+    ],
+  });
+  const run = graph.getNode("instance/label").styleRuns[0];
+  assert.equal(run.style.fontSize, 22);
+  assert.deepEqual(run.style.fills[0].color, { r: 0xee / 255, g: 0xee / 255, b: 0xee / 255, a: 1 });
+});
+
+test("nested component instances inherit the nearest ancestor appearance mode", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    axes: { appearance: { modes: [{ name: "light" }, { name: "dark" }] } },
+    variables: {
+      bg: { tokenType: "color", cascade: [{ value: "#ffffff" }, { value: "#111214", when: { appearance: "dark" } }] },
+      ink: { tokenType: "color", cascade: [{ value: "#1f2329" }, { value: "#f4f4f4", when: { appearance: "dark" } }] },
+    },
+    paragraphStyles: { title: { fontSize: 22, fill: "${ink}" } },
+    children: [
+      { id: "label-component", type: "frame", width: 100, height: 40, children: [
+        { id: "label", type: "text", width: 80, height: 30, content: "Chats", style: "title" },
+      ] },
+      { id: "row-component", type: "frame", width: 120, height: 50, fill: "${bg}", children: [
+        { id: "nested-label", type: "ref", ref: "label-component" },
+      ] },
+      { id: "dark-screen", type: "frame", width: 300, height: 300, modes: { appearance: "dark" }, children: [
+        { id: "row", type: "ref", ref: "row-component" },
+        { id: "light-row", type: "ref", ref: "row-component", modes: { appearance: "light" } },
+      ] },
+    ],
+  });
+  const row = graph.getNode("row");
+  assert.deepEqual(row.fills[0].color, { r: 0x11 / 255, g: 0x12 / 255, b: 0x14 / 255, a: 1 });
+  const label = graph.getNode("row/nested-label/label");
+  assert.ok(label?.styleRuns?.length, JSON.stringify(label));
+  assert.deepEqual(label.styleRuns[0].style.fills[0].color, { r: 0xf4 / 255, g: 0xf4 / 255, b: 0xf4 / 255, a: 1 });
+  assert.deepEqual(graph.getNode("light-row").fills[0].color, { r: 1, g: 1, b: 1, a: 1 });
+  assert.deepEqual(graph.getNode("light-row/nested-label/label").styleRuns[0].style.fills[0].color,
+    { r: 0x1f / 255, g: 0x23 / 255, b: 0x29 / 255, a: 1 });
+});
+
+test("explicit auto-growth text with a whole-text style never keeps the 10000px placeholder", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17", axes: {}, variables: { size: { tokenType: "number", cascade: [{ value: 15 }] } },
+    paragraphStyles: { label: { fontSize: "${size}", fontFamily: "Inter", fontWeight: 600 } },
+    children: [{ id: "button", type: "frame", layout: "horizontal", width: "fit_content", height: 44, padding: [0, 16], children: [
+      { id: "label", type: "text", content: "Button", style: "label", textGrowth: "auto", bind: { content: "$props.label" } },
+    ], properties: { label: { type: "string", default: "Button" } } }],
+  });
+  const text = graph.getNode("label");
+  assert.equal(text.fontSize, 15);
+  assert.ok(text.width > 35 && text.width < 80, `unexpected width ${text.width}`);
+  assert.ok(graph.getNode("button").width < 120);
 });
 
 test("Pencil image opacity and blend mode survive asset binding", () => {
@@ -92,6 +1169,7 @@ test("Pencil Linear Burn and Linear Dodge reach their exact renderer blend modes
       { id: "burn", type: "rectangle", fill: { type: "color", color: "#fff", blendMode: "linearBurn" } },
       { id: "dodge", type: "rectangle", fill: { type: "color", color: "#fff", blendMode: "linearDodge" } },
       { id: "shadow", type: "rectangle", effect: { type: "shadow", blendMode: "linearBurn" } },
+      { id: "node-blend", type: "rectangle", blendMode: "multiply", fill: "#336699" },
     ],
   };
   const graph = createOpenPencilGraph(document);
@@ -100,6 +1178,51 @@ test("Pencil Linear Burn and Linear Dodge reach their exact renderer blend modes
   assert.equal(graph.getNode("burn").fills[0].blendMode, "LINEAR_BURN");
   assert.equal(graph.getNode("dodge").fills[0].blendMode, "LINEAR_DODGE");
   assert.equal(graph.getNode("shadow").effects[0].blendMode, "LINEAR_BURN");
+  assert.equal(graph.getNode("node-blend").blendMode, "MULTIPLY");
+});
+
+test("the owned engine computes Skia three-sigma shadow visual bounds", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    children: [{
+      id: "shadow", type: "rectangle", x: 10, y: 20, width: 100, height: 60,
+      effect: { type: "shadow", blur: 12, spread: 2, offset: { x: 4, y: 6 }, color: "#00000080" },
+    }],
+  });
+  const bounds = computeDescendantVisualBounds(
+    ["shadow"],
+    (id) => graph.getNode(id) ?? undefined,
+    (id) => graph.getAbsolutePosition(id),
+  );
+  assert.deepEqual(bounds, { minX: -6, minY: 6, maxX: 134, maxY: 106 });
+});
+
+test("visual bounds transform a rotated origin exactly once", () => {
+  for (const rotation of [30, 90]) {
+    const graph = createOpenPencilGraph({ children: [{ id: "shape", type: "rectangle", x: 80, y: 70, width: 100, height: 50, rotation }] });
+    const bounds = computeDescendantVisualBounds(["shape"], id => graph.getNode(id), id => graph.getAbsolutePosition(id));
+    const radians = rotation * Math.PI / 180;
+    const width = 100 * Math.abs(Math.cos(radians)) + 50 * Math.abs(Math.sin(radians));
+    const height = 100 * Math.abs(Math.sin(radians)) + 50 * Math.abs(Math.cos(radians));
+    for (const [key, expected] of Object.entries({ minX: 130 - width / 2, maxX: 130 + width / 2, minY: 95 - height / 2, maxY: 95 + height / 2 })) {
+      assert.ok(Math.abs(bounds[key] - expected) < 1e-8, `${rotation}: ${key} ${bounds[key]} != ${expected}`);
+    }
+  }
+});
+
+test("visual bounds include ancestor rotation and reflection", () => {
+  for (const flipX of [false, true]) {
+    const graph = createOpenPencilGraph({ children: [{ id: "parent", type: "frame", layout: "none", x: 40, y: 30, width: 200, height: 150, rotation: 90, flipX,
+      children: [{ id: "child", type: "rectangle", x: 20, y: 30, width: 100, height: 50, rotation: 30 }],
+    }] });
+    const bounds = computeDescendantVisualBounds(["child"], id => graph.getNode(id), id => graph.getAbsolutePosition(id));
+    const width = 50 + 25 * Math.sqrt(3);
+    const height = 50 * Math.sqrt(3) + 25;
+    const centerY = flipX ? 135 : 75;
+    for (const [key, expected] of Object.entries({ minX: 160 - width / 2, maxX: 160 + width / 2, minY: centerY - height / 2, maxY: centerY + height / 2 })) {
+      assert.ok(Math.abs(bounds[key] - expected) < 1e-8, `${flipX}: ${key} ${bounds[key]} != ${expected}`);
+    }
+  }
 });
 
 test("OpenPencil computes nested auto-layout instead of collapsing children at the origin", () => {
@@ -258,7 +1381,7 @@ test("auto-sized text keeps hug-content flex layouts compact", () => {
   assert.ok(item.width < 150, `expected compact hug width, got ${item.width}`);
 });
 
-test("stored Pencil sizing fallbacks and fill-width text survive import", () => {
+test("Canvas native fill-width text preserves its declared parent sizing", () => {
   const editor = createOpenPencilEditor({
     version: "2.17",
     children: [{
@@ -289,6 +1412,104 @@ test("stored Pencil sizing fallbacks and fill-width text survive import", () => 
   assert.equal(editor.graph.getNode("row").width, 608);
   assert.equal(editor.graph.getNode("label").width, 588);
   assert.equal(editor.graph.getNode("label").height, 19);
+});
+
+test("fill-width fixed-width text shares a constrained row with fixed siblings", () => {
+  const editor = createOpenPencilEditor({
+    version: "2.17",
+    children: [{
+      id: "row",
+      type: "frame",
+      width: 297,
+      layout: "horizontal",
+      gap: 8,
+      alignItems: "center",
+      children: [
+        { id: "status", type: "rectangle", width: 17, height: 17 },
+        {
+          id: "preview",
+          type: "text",
+          width: "fill_container",
+          textGrowth: "fixed-width",
+          content: "Akwaaba Ama. Ask me anything, in your own words.",
+          fontSize: 15,
+          lineHeight: 1.4,
+        },
+        { id: "badge", type: "frame", width: 19, height: 22 },
+      ],
+    }],
+  });
+
+  const preview = editor.graph.getNode("preview");
+  const badge = editor.graph.getNode("badge");
+
+  assert.equal(preview.width, 245);
+  assert.equal(badge.x, 278);
+  assert.equal(badge.x + badge.width, 297);
+
+  editor.graph.updateNode("badge", { width: 27 });
+  computeAllLayouts(editor.graph);
+
+  assert.equal(preview.width, 237);
+  assert.equal(badge.x, 270);
+  assert.equal(badge.x + badge.width, 297);
+});
+
+test("a growing text leaf reallocates when its fixed sibling is remeasured", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    children: [{
+      id: "row",
+      type: "frame",
+      width: 297,
+      layout: "horizontal",
+      gap: 8,
+      children: [
+        {
+          id: "name",
+          type: "text",
+          width: "fill_container",
+          textGrowth: "fixed-width",
+          content: "WorkApp Assistant",
+          fontSize: 17,
+        },
+        { id: "time", type: "text", content: "now", fontSize: 13 },
+      ],
+    }],
+  });
+
+  const initialNameWidth = graph.getNode("name").width;
+  graph.updateNode("time", { width: 27 });
+  computeAllLayouts(graph);
+
+  const name = graph.getNode("name");
+  const time = graph.getNode("time");
+  assert.ok(name.width < initialNameWidth);
+  assert.ok(Math.abs(time.x + time.width - 297) < 0.001);
+});
+
+test("a growing shape leaf gives space to a widened fixed sibling", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    children: [{
+      id: "row",
+      type: "frame",
+      width: 100,
+      layout: "horizontal",
+      gap: 5,
+      children: [
+        { id: "track", type: "rectangle", width: "fill_container", height: 4 },
+        { id: "end", type: "rectangle", width: 20, height: 4 },
+      ],
+    }],
+  });
+
+  assert.equal(graph.getNode("track").width, 75);
+  graph.updateNode("end", { width: 30 });
+  computeAllLayouts(graph);
+
+  assert.equal(graph.getNode("track").width, 65);
+  assert.equal(graph.getNode("end").x + graph.getNode("end").width, 100);
 });
 
 test("OpenPencil resolves Pencil-style numeric variables before layout", () => {
@@ -394,30 +1615,6 @@ test("Pencil 2.17 scene properties survive normalization into the render graph",
   assert.deepEqual(source.children[0].strokeWidth, 2);
 });
 
-test("Pencil slots retain their component and instance visual semantics without changing the source", () => {
-  const source = {
-    version: "2.17",
-    children: [{
-      id: "app-owned",
-      type: "frame",
-      width: 320,
-      height: 180,
-      slot: [],
-    }],
-  };
-
-  source.children.push({ id: "slot-instance", type: "ref", ref: "app-owned" });
-  source.children[0].reusable = true;
-  const before = structuredClone(source);
-  const graph = createOpenPencilGraph(source);
-  assert.deepEqual(graph.getNode("app-owned").fills, []);
-  assert.equal(graph.getNode("app-owned").pencilSlotKind, "component");
-  assert.equal(graph.getNode("slot-instance").pencilSlotKind, "instance");
-  assert.deepEqual(source.children[0].slot, []);
-  assert.equal(source.children[0].fill, undefined);
-  assert.deepEqual(source, before);
-});
-
 test("Pencil alpha colors are applied once and survive SVG export", () => {
   const source = {
     version: "2.17",
@@ -480,15 +1677,21 @@ test("inspector properties translate to incremental scene changes", () => {
   });
 });
 
-test("a selected frame edit does not serialize derived geometry onto untouched nodes", async () => {
-  const source = JSON.parse(await readFile(
-    new URL("../compatibility/fixtures/unknown-content-2.15.pen", import.meta.url),
-    "utf8",
-  ));
+test("a selected frame edit does not serialize derived geometry onto untouched nodes", () => {
+  const source = {
+    version: "2.17",
+    module: "web",
+    children: [{
+      id: "known-frame",
+      type: "frame",
+      width: 320,
+      height: 180,
+      children: [{ id: "untouched-child", type: "rectangle", width: 40, height: 20 }],
+    }],
+  };
   const editor = createOpenPencilEditor(source);
   editor.select(["known-frame"]);
   const knownBefore = sceneNodePropertySnapshot(editor.graph.getNode("known-frame"));
-  assert.equal(editor.graph.getNode("future-node"), undefined);
 
   assert.deepEqual(
     sceneEventToPenMutations(
@@ -500,9 +1703,6 @@ test("a selected frame edit does not serialize derived geometry onto untouched n
     ),
     [{ kind: "set-property", nodeId: "known-frame", property: "width", value: 322 }],
   );
-  assert.deepEqual(analyzeOpenPencilCompatibility(source).map(({ nodeId, kind }) => [nodeId, kind]), [
-    ["future-node", "node-type"],
-  ]);
   assert.equal(Object.hasOwn(source.children[0].children[0], "x"), false);
   assert.equal(Object.hasOwn(source.children[0].children[0], "y"), false);
 });
@@ -551,7 +1751,6 @@ test("an instance-descendant edit persists at its canonical Pencil descendants p
       {
         id: "row-component",
         type: "frame",
-        reusable: true,
         children: [{ id: "row-label", type: "text", content: "Queued" }],
       },
       { id: "row-instance", type: "ref", ref: "row-component" },
@@ -815,40 +2014,6 @@ test("Pencil mesh gradients retain their exact grid and normalized handles", () 
   assert.deepEqual(source, before);
 });
 
-test("Pencil design-library imports provide reusable components without appearing on the page", () => {
-  const library = new TextEncoder().encode(JSON.stringify({
-    version: "2.17",
-    variables: { surface: { type: "color", value: "#abcdef" } },
-    children: [{
-      id: "library-card",
-      type: "frame",
-      reusable: true,
-      width: 120,
-      height: 60,
-      fill: "$surface",
-      children: [{ id: "library-label", type: "text", content: "Library" }],
-    }],
-  }));
-  const document = {
-    version: "2.17",
-    imports: { cards: "libraries/cards.lib.pen" },
-    children: [{ id: "card-instance", type: "ref", ref: "library-card", x: 20, y: 30 }],
-  };
-  const before = structuredClone(document);
-  const assets = new Map([["libraries/cards.lib.pen", { bytes: library, sha256: "c".repeat(64) }]]);
-  const prepared = prepareOpenPencilRenderDocument(document, { assets });
-  const graph = createOpenPencilGraph(document, assets, prepared);
-  const page = graph.getPages()[0];
-
-  assert.deepEqual(prepared.issues, []);
-  assert.equal(graph.getNode("library-card").parentId, graph.rootId);
-  assert.deepEqual(page.childIds, ["card-instance"]);
-  assert.equal(graph.getNode("card-instance").width, 120);
-  assert.equal(graph.getNode("card-instance").fills[0].color.r, 0xab / 255);
-  assert.deepEqual(analyzeOpenPencilCompatibility(document, assets, prepared), []);
-  assert.deepEqual(document, before);
-});
-
 test("Pencil gradient and blended stroke paints reach the renderer semantically", () => {
   const document = {
     version: "2.17",
@@ -918,14 +2083,12 @@ test("component overrides traverse exact nested descendant paths and regenerate 
       {
         id: "badge",
         type: "frame",
-        reusable: true,
         layout: "horizontal",
         children: [{ id: "badge-label", type: "text", content: "queued", fontSize: 12 }],
       },
       {
         id: "row",
         type: "frame",
-        reusable: true,
         layout: "horizontal",
         children: [
           { id: "row-status", type: "ref", ref: "badge" },
@@ -962,7 +2125,6 @@ test("component text overrides invalidate cloned metrics before hug-content layo
       {
         id: "button",
         type: "frame",
-        reusable: true,
         layout: "horizontal",
         width: "hug_content",
         padding: [8, 12],
@@ -993,7 +2155,6 @@ test("an omitted instance width grows around an overridden auto-width label", ()
       {
         id: "state-chip",
         type: "frame",
-        reusable: true,
         width: 54,
         height: 20,
         padding: [3, 8],
@@ -1017,6 +2178,36 @@ test("an omitted instance width grows around an overridden auto-width label", ()
   assert.equal(instance.height, 20);
 });
 
+test("an omitted full-width button instance preserves its fixed component width when the label fits", () => {
+  const graph = createOpenPencilGraph({
+    version: "2.17",
+    children: [
+      {
+        id: "button",
+        type: "frame",
+        layout: "horizontal",
+        width: 361,
+        height: 50,
+        justifyContent: "center",
+        alignItems: "center",
+        children: [{ id: "button-label", type: "text", content: "Continue", fontSize: 17 }],
+      },
+      {
+        id: "invite-button",
+        type: "ref",
+        ref: "button",
+        descendants: { "button-label": { content: "Share invite link" } },
+      },
+    ],
+  });
+  const component = graph.getNode("button");
+  const instance = graph.getNode("invite-button");
+
+  assert.equal(instance.primaryAxisSizing, "FIXED");
+  assert.equal(instance.width, component.width);
+  assert.equal(instance.x, component.x);
+});
+
 test("a nested omitted instance grows around overridden text without overlapping its sibling", () => {
   const graph = createOpenPencilGraph({
     version: "2.17",
@@ -1024,7 +2215,6 @@ test("a nested omitted instance grows around overridden text without overlapping
       {
         id: "state-chip",
         type: "frame",
-        reusable: true,
         layout: "horizontal",
         width: 54,
         height: 20,
@@ -1035,7 +2225,6 @@ test("a nested omitted instance grows around overridden text without overlapping
       {
         id: "queue-row",
         type: "frame",
-        reusable: true,
         layout: "horizontal",
         width: 300,
         height: 24,
@@ -1084,7 +2273,6 @@ test("an unfilled frame remains hittable throughout its resolved bounds", () => 
       {
         id: "queue-row",
         type: "frame",
-        reusable: true,
         width: 300,
         height: 24,
         children: [
@@ -1187,8 +2375,8 @@ test("Pencil line nodes stay semantic and preserve horizontal, vertical, and dia
   assert.deepEqual(source, before);
 });
 
-test("new OpenPencil nodes map to explicit .pen nodes", () => {
-  assert.deepEqual(sceneNodeToPenNode({
+test("new engine scene nodes map to explicit Canvas nodes", () => {
+  assert.deepEqual(sceneNodeToCanvasNode({
     id: "shape",
     type: "RECTANGLE",
     name: "Card",
@@ -1266,11 +2454,99 @@ test("committing a newly drawn text edit inserts its final semantic node", () =>
       fontFamily: "Inter",
       fontSize: 14,
       fontWeight: 400,
+      marks: [],
+      paragraphs: [{ from: 0, to: 17 }],
       fill: "#000000",
     },
     parentId: null,
     position: 1,
   }]);
+});
+
+test("rich-text edits persist style runs and remap nonvisual links in UTF-16 offsets", () => {
+  const source = {
+    version: "2.17",
+    module: "web",
+    children: [{
+      id: "label",
+      type: "text",
+      content: "Go now",
+      fontSize: 14,
+      marks: [
+        { type: "link", from: 0, to: 2, value: "https://example.com" },
+        { type: "weight", from: 3, to: 6, value: 700 },
+      ],
+      paragraphs: [{ from: 0, to: 6, style: "body" }],
+    }],
+  };
+  const editor = createOpenPencilEditor(source);
+  editor.select(["label"]);
+  const before = sceneNodePropertySnapshot(editor.graph.getNode("label"));
+  editor.graph.updateNode("label", {
+    text: "Go right now",
+    styleRuns: [{
+      start: 3,
+      length: 5,
+      style: { fontWeight: 700, italic: true, underline: false, textLanguage: "fr" },
+    }],
+  });
+
+  assert.deepEqual(sceneTextEditCommitMutations(editor, source, "label", before), [
+    { kind: "set-property", nodeId: "label", property: "content", value: "Go right now" },
+    { kind: "set-property", nodeId: "label", property: "marks", value: [
+      { type: "link", from: 0, to: 2, value: "https://example.com" },
+      { type: "italic", from: 3, to: 8, value: true },
+      { type: "lang", from: 3, to: 8, value: "fr" },
+      { type: "underline", from: 3, to: 8, value: false },
+      { type: "weight", from: 3, to: 8, value: 700 },
+    ] },
+    { kind: "set-property", nodeId: "label", property: "paragraphs", value: [
+      { from: 0, to: 12, style: "body" },
+    ] },
+  ]);
+});
+
+test("scene text edits keep link marks non-inclusive at both boundaries", () => {
+  const source = { content: "abcd", marks: [{ type: "link", from: 1, to: 3, value: "https://example.com" }] };
+  assert.deepEqual(sceneStyleRunsToMarks({ text: "aXbcd", styleRuns: [] }, source, "abcd"), [
+    { type: "link", from: 2, to: 4, value: "https://example.com" },
+  ]);
+  assert.deepEqual(sceneStyleRunsToMarks({ text: "abcXd", styleRuns: [] }, source, "abcd"), [
+    { type: "link", from: 1, to: 3, value: "https://example.com" },
+  ]);
+});
+
+test("paragraph split inherits the split style and merge keeps the second style", () => {
+  const source = {
+    version: "2.17",
+    module: "web",
+    children: [{
+      id: "label",
+      type: "text",
+      content: "One",
+      marks: [],
+      paragraphs: [{ from: 0, to: 3, style: "body" }],
+    }],
+  };
+  const editor = createOpenPencilEditor(source);
+  editor.select(["label"]);
+  const before = sceneNodePropertySnapshot(editor.graph.getNode("label"));
+  editor.graph.updateNode("label", { text: "One\nTwo" });
+  const split = sceneTextEditCommitMutations(editor, source, "label", before);
+  assert.deepEqual(split.find((mutation) => mutation.property === "paragraphs").value, [
+    { from: 0, to: 4, style: "body" },
+    { from: 4, to: 7, style: "body" },
+  ]);
+  const mergeSource = { ...source, children: [{ ...source.children[0], content: "One\nTwo", paragraphs: [
+    { from: 0, to: 4, style: "first" }, { from: 4, to: 7, style: "second" },
+  ] }] };
+  const mergeEditor = createOpenPencilEditor(mergeSource);
+  const mergeBefore = sceneNodePropertySnapshot(mergeEditor.graph.getNode("label"));
+  mergeEditor.graph.updateNode("label", { text: "OneTwo" });
+  const merge = sceneTextEditCommitMutations(mergeEditor, mergeSource, "label", mergeBefore);
+  assert.deepEqual(merge.find((mutation) => mutation.property === "paragraphs").value, [
+    { from: 0, to: 6, style: "second" },
+  ]);
 });
 
 test("selection hit testing advances exactly one frame hierarchy level", () => {
@@ -1322,7 +2598,6 @@ test("component instances expose their immediate authored descendant for hierarc
       {
         id: "queue-component",
         type: "frame",
-        reusable: true,
         x: 400,
         y: 0,
         width: 320,
@@ -1369,6 +2644,19 @@ test("component instances expose their immediate authored descendant for hierarc
   assert.equal(graph.hitTest(x, y, "Ue7jf")?.id, instanceRow?.id);
   assert.equal(instanceRow?.componentId, "FEmhW");
   assert.equal(graph.hitTestDeep(x, y, "Ue7jf")?.id, instanceLabel.id);
+});
+
+test("document refresh replaces same-ID nodes and preserves selection", () => {
+  const source = { children: [{ id: "card", type: "rectangle", width: 62, height: 87,
+    fill: "#FFFFFF", stroke: "#80A9FF", strokeWidth: 2,
+    effect: { type: "shadow", shadowType: "outer", color: "#00000044", blur: 5 },
+  }] };
+  const editor = createOpenPencilEditor(source);
+  source.children[0].strokeWidth = 1;
+  source.children[0].stroke = "#92B5FF";
+  refreshOpenPencilEditor(editor, source, "card");
+  assert.equal(editor.graph.getNode("card").strokes[0].weight, 1);
+  assert.deepEqual([...editor.state.selectedIds], ["card"]);
 });
 
 test("repeated document refresh keeps one editor, viewport, and selection", () => {

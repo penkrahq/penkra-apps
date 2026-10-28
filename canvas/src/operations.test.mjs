@@ -30,6 +30,14 @@ function readableDocumentAccount(source, requests) {
         });
       }
       if (request.path === "/projects/document-1/blobs") return response(200, { items: [] });
+      if (request.path === "/projects/document-1/updates?afterSequence=7") {
+        return response(200, {
+          requiresSnapshot: false,
+          latestSequence: 7,
+          hasMore: false,
+          updates: [],
+        });
+      }
       throw new Error(`Unexpected request ${request.method} ${request.path}`);
     },
     subscribe() {},
@@ -55,11 +63,27 @@ test("registers only the public document lifecycle, editing, undo, and sharing s
   };
   assert.deepEqual([...handlers.keys()].sort(), [
     "documents.create",
+    "documents.duplicate",
     "documents.execute",
+    "documents.export",
+    "documents.extract",
     "documents.list",
+    "documents.move",
     "documents.open",
+    "documents.rename",
+    "documents.restore",
     "documents.trash",
     "documents.undo",
+    "folders.create",
+    "folders.list",
+    "folders.move",
+    "folders.rename",
+    "folders.restore",
+    "folders.sharing.add",
+    "folders.sharing.list",
+    "folders.sharing.remove",
+    "folders.trash",
+    "icons.search",
     "sharing.add",
     "sharing.list",
     "sharing.remove",
@@ -68,6 +92,51 @@ test("registers only the public document lifecycle, editing, undo, and sharing s
     await handlers.get("documents.open")({ documentId: "document-1" }, context),
     { documentId: "document-1", tabId: "tab-1" },
   );
+  assert.deepEqual(
+    await handlers.get("icons.search")({ query: "loader", library: "lucide", limit: 2 }),
+    {
+      items: [
+        { library: "lucide", icon: "loader" },
+        { library: "lucide", icon: "loader-circle" },
+      ],
+      total: 4,
+      truncated: true,
+    },
+  );
+});
+
+test("documents.rename updates only document metadata and returns the saved title", async () => {
+  const handlers = new Map();
+  const requests = [];
+  globalThis.penkra = {
+    account: {
+      async request(request) {
+        requests.push(request);
+        return response(200, {
+          id: "bbae45e7-a867-42c6-9727-af47f4644c23",
+          title: "Launch system",
+          access: "owner",
+        });
+      },
+      subscribe() {},
+    },
+    operations: { handle: (name, handler) => handlers.set(name, handler) },
+  };
+  await import(`./operations.mjs?rename-test=${Date.now()}`);
+
+  const result = await handlers.get("documents.rename")({
+    documentId: "bbae45e7-a867-42c6-9727-af47f4644c23",
+    title: "Launch system",
+  });
+
+  assert.deepEqual(result, {
+    documentId: "bbae45e7-a867-42c6-9727-af47f4644c23",
+    title: "Launch system",
+  });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, "PATCH");
+  assert.equal(requests[0].path, "/projects/bbae45e7-a867-42c6-9727-af47f4644c23");
+  assert.deepEqual(decodeJson(requests[0].body), { title: "Launch system" });
 });
 
 test("documents.list continues through Account pages until it finds the requested matches", async () => {
@@ -98,8 +167,8 @@ test("documents.list continues through Account pages until it finds the requeste
 
   assert.deepEqual(result.items, [{ id: "match", title: "Requested design" }]);
   assert.deepEqual(paths, [
-    "/projects?limit=100",
-    "/projects?limit=100&cursor=page-2",
+    "/projects?limit=100&projectionFields=module&view=all",
+    "/projects?limit=100&projectionFields=module&view=all&cursor=page-2",
   ]);
 });
 
@@ -125,7 +194,7 @@ test("documents.create identifies the starter frame that later execution should 
   };
   await import(`./operations.mjs?create-test=${Date.now()}`);
 
-  const result = await handlers.get("documents.create")({ title: "New design" });
+  const result = await handlers.get("documents.create")({ title: "New design", module: "web" });
 
   assert.equal(result.documentId, "document-1");
   assert.equal(result.title, "New design");
@@ -197,16 +266,15 @@ test("documents.trash requires exact current-title confirmation without decoding
 test("read-only execute reports real inspection without advancing the source sequence", async () => {
   const handlers = new Map();
   const requests = [];
+  const source = {
+    version: "2.15",
+    children: [
+      { id: "frame", type: "frame", x: 10, y: 20, width: 200, height: 100, children: [] },
+    ],
+  };
+  const original = structuredClone(source);
   globalThis.penkra = {
-    account: readableDocumentAccount(
-      {
-        version: "2.15",
-        children: [
-          { id: "frame", type: "frame", x: 10, y: 20, width: 200, height: 100, children: [] },
-        ],
-      },
-      requests,
-    ),
+    account: readableDocumentAccount(source, requests),
     operations: { handle: (name, handler) => handlers.set(name, handler) },
   };
   await import(`./operations.mjs?read-test=${Date.now()}`);
@@ -216,11 +284,105 @@ test("read-only execute reports real inspection without advancing the source seq
   });
 
   assert.equal(result.changed, false);
+  assert.equal(result.issueSummary.inspected, true);
   assert.equal(result.operationId, null);
   assert.equal(result.sequence, 7);
   assert.deepEqual(result.touchedNodeIds, []);
   assert.equal(result.prints[0].width, 200);
   assert.equal(requests.some((request) => request.method === "POST"), false);
+  assert.deepEqual(source, original);
+  const repeated = await handlers.get("documents.execute")({
+    documentId: "document-1",
+    code: 'return Get("#frame")[0].node.id;',
+  });
+  assert.equal(repeated.result, "frame");
+  assert.equal(repeated.issueSummary.inspected, false);
+  assert.equal(
+    requests.filter((request) => request.path === "/projects/document-1?chunked=auto").length,
+    1,
+  );
+  assert.equal(
+    requests.filter((request) => request.path === "/projects/document-1/updates?afterSequence=7").length,
+    1,
+  );
+});
+
+test("execute summarizes review issues by default and permits an explicit full audit", async () => {
+  const handlers = new Map();
+  const requests = [];
+  const source = { version: "2.17", children: [{
+    id: "frame", type: "frame", width: 100, height: 100, children: Array.from({ length: 25 }, (_, index) => ({
+      id: `out-${index}`, type: "rectangle", layoutPosition: "absolute", x: 120 + index, y: 0, width: 10, height: 10,
+    })),
+  }] };
+  globalThis.penkra = {
+    account: readableDocumentAccount(source, requests),
+    operations: { handle: (name, handler) => handlers.set(name, handler) },
+  };
+  await import(`./operations.mjs?issues-test=${Date.now()}`);
+  const input = { documentId: "document-1", code: 'return Get("#frame")[0].bounds;' };
+  const summary = await handlers.get("documents.execute")(input);
+  assert.equal(summary.issueSummary.total, 25);
+  assert.equal(summary.issueSummary.inspected, true);
+  assert.equal(summary.issues.length, 20);
+  assert.equal(summary.issueSummary.omitted, 5);
+  const full = await handlers.get("documents.execute")({ ...input, issueDetail: "all" });
+  assert.equal(full.issues.length, 25);
+  assert.equal(full.issueSummary.omitted, 0);
+  assert.equal(requests.some((request) => request.method === "POST"), false);
+});
+
+test("a projection-based edit rehydrates once and rejects a newer authoritative sequence", async () => {
+  const handlers = new Map();
+  const requests = [];
+  const source = {
+    version: "2.15",
+    children: [
+      { id: "frame", type: "frame", name: "Before", x: 0, y: 0, width: 120, height: 80, children: [] },
+    ],
+  };
+  const model = createDocumentModel(source);
+  const state = encodeState(model);
+  model.doc.destroy();
+  let metadataReads = 0;
+  globalThis.penkra = {
+    account: {
+      async request(request) {
+        requests.push(request);
+        if (request.path === "/projects/document-1?chunked=auto") {
+          metadataReads += 1;
+          return response(200, {
+            id: "document-1",
+            title: "Design",
+            access: "owner",
+            ownerAccountId: "account-1",
+            snapshot: {
+              throughSequence: metadataReads === 1 ? 7 : 8,
+              state,
+              projection: source,
+            },
+            updates: [],
+          });
+        }
+        if (request.path === "/projects/document-1/blobs") return response(200, { items: [] });
+        throw new Error(`Unexpected request ${request.method} ${request.path}`);
+      },
+      subscribe() {},
+    },
+    operations: { handle: (name, handler) => handlers.set(name, handler) },
+  };
+  await import(`./operations.mjs?conflict-test=${Date.now()}`);
+
+  await assert.rejects(
+    handlers.get("documents.execute")({
+      documentId: "document-1",
+      code: 'Update("#frame", { name: "After" });',
+    }),
+    (error) => error.code === "CANVAS_DOCUMENT_CONFLICT",
+  );
+
+  assert.equal(metadataReads, 2);
+  assert.equal(requests.some((request) => (request.method ?? "GET") === "POST"), false);
 });
 
 test("execute returns TakeScreenshot renders as MCP-compatible rich content", async () => {
@@ -259,6 +421,81 @@ test("execute returns TakeScreenshot renders as MCP-compatible rich content", as
   assert.equal(requests.some((request) => request.method === "POST"), false);
 });
 
+test("execute converts a durable SVG asset into an atomic editable-path copy", async () => {
+  const handlers = new Map();
+  const requests = [];
+  const svg = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#2563eb"/></svg>',
+  );
+  const descriptor = {
+    path: "images/logo.svg",
+    sha256: "f".repeat(64),
+    size: svg.byteLength,
+    mimeType: "image/svg+xml",
+  };
+  const source = {
+    version: "2.17",
+    children: [{
+      id: "logo",
+      type: "rectangle",
+      name: "Placed logo",
+      width: 100,
+      height: 100,
+      fill: { type: "image", url: descriptor.path, mode: "fit" },
+    }],
+  };
+  const model = createDocumentModel(source);
+  const state = encodeState(model);
+  model.doc.destroy();
+  globalThis.penkra = {
+    account: {
+      async request(request) {
+        requests.push(request);
+        if (request.path === "/projects/document-1?chunked=auto") {
+          return response(200, {
+            id: "document-1",
+            title: "Design",
+            access: "owner",
+            ownerAccountId: "account-1",
+            assets: [descriptor],
+            snapshot: { throughSequence: 7, state, projection: source },
+            updates: [],
+          });
+        }
+        if (request.path === "/projects/document-1/blobs") return response(200, { items: [descriptor] });
+        if (request.path === `/projects/document-1/blobs/${descriptor.sha256}?offset=0`) {
+          return response(200, { bytes: svg.toString("base64"), complete: true });
+        }
+        if (request.path === "/projects/document-1/updates") return response(200, { sequence: 8 });
+        if (request.path === "/projects/document-1/snapshots") return response(200, { throughSequence: 8 });
+        throw new Error(`Unexpected request ${request.method} ${request.path}`);
+      },
+      subscribe() {},
+    },
+    operations: { handle: (name, handler) => handlers.set(name, handler) },
+  };
+  await import(`./operations.mjs?svg-convert-test=${Date.now()}`);
+
+  const result = await handlers.get("documents.execute")({
+    documentId: "document-1",
+    code: 'return ConvertSvgToVectors("#logo");',
+  });
+
+  assert.equal(result.changed, true);
+  assert.deepEqual(result.svgConversions, [{
+    sourceNodeId: "logo",
+    createdNodeId: "logo-editable",
+    shapeCount: 1,
+    mode: "copy",
+    fidelity: "exact",
+    warnings: [],
+  }]);
+  const snapshot = decodeJson(requests.find((request) => request.path === "/projects/document-1/snapshots").body).projection;
+  assert.equal(snapshot.children[0].fill.url, descriptor.path);
+  assert.equal(snapshot.children[1].id, "logo-editable");
+  assert.equal(snapshot.children[1].children[0].type, "path");
+});
+
 test("invalid execute output fails before any shared update or snapshot write", async () => {
   const handlers = new Map();
   const requests = [];
@@ -276,6 +513,39 @@ test("invalid execute output fails before any shared update or snapshot write", 
     /requires a non-empty type/,
   );
   assert.equal(requests.some((request) => request.method === "POST"), false);
+});
+
+test("a failed post-commit snapshot does not turn a saved edit into a failed execute", async () => {
+  const handlers = new Map();
+  const requests = [];
+  const base = readableDocumentAccount({ version: "2.17", children: [
+    { id: "hero", type: "frame", width: 100, height: 100, children: [] },
+  ] }, requests);
+  globalThis.penkra = {
+    account: {
+      ...base,
+      async request(request) {
+        if (request.method === "GET") return base.request(request);
+        requests.push(request);
+        if (request.path === "/projects/document-1/updates") return response(200, { sequence: 8 });
+        if (request.path === "/projects/document-1/snapshots") throw new TypeError("fetch failed");
+        throw new Error(`Unexpected request ${request.method} ${request.path}`);
+      },
+    },
+    operations: { handle: (name, handler) => handlers.set(name, handler) },
+  };
+  await import(`./operations.mjs?post-commit-test=${Date.now()}`);
+  const previousWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const result = await handlers.get("documents.execute")({
+      documentId: "document-1", code: 'Update("#hero", { x: 5 });',
+    });
+    assert.equal(result.changed, true);
+    assert.equal(result.sequence, 8);
+    assert.equal(requests.filter((request) => request.path === "/projects/document-1/updates").length, 1);
+    assert.equal(requests.filter((request) => request.path === "/projects/document-1/snapshots").length, 1);
+  } finally { console.warn = previousWarn; }
 });
 
 test("execute uploads a direct image before committing its durable asset path", async () => {

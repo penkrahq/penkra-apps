@@ -15,7 +15,6 @@ test("Layers exposes the canonical hierarchy of component instances", () => {
       {
         id: "queue-component",
         type: "frame",
-        reusable: true,
         children: [{
           id: "row-meta",
           type: "frame",
@@ -48,6 +47,20 @@ test("Layers excludes renderer-only internal nodes", () => {
     .map(({ node }) => node.id), ["visible"]);
 });
 
+test("Layers keeps a deferred instance expandable before its detail is hydrated", () => {
+  const nodes = new Map([
+    ["page", { id: "page", childIds: ["instance"] }],
+    ["instance", { id: "instance", type: "INSTANCE", childIds: [] }],
+  ]);
+  const layers = listCanvasSceneLayers(
+    { getNode: (id) => nodes.get(id) },
+    "page",
+    { hasDeferredChildren: (node) => node.id === "instance" },
+  );
+
+  assert.equal(layers[0].hasChildren, true);
+});
+
 test("Layers reveals only expanded graph branches", () => {
   const graph = createOpenPencilGraph({
     version: "2.17",
@@ -59,7 +72,7 @@ test("Layers reveals only expanded graph branches", () => {
         type: "frame",
         children: [{ id: "row", type: "frame", children: [] }],
       }],
-    }, { id: "component", type: "frame", reusable: true, children: [] }],
+    }, { id: "component", type: "frame", children: [] }],
   });
   const pageId = graph.getPages()[0].id;
   const layers = listCanvasSceneLayers(graph, pageId);
@@ -88,7 +101,6 @@ test("Layers derives the exact ancestor chain for a selected canonical instance 
       {
         id: "queue-component",
         type: "frame",
-        reusable: true,
         children: [{
           id: "row-meta",
           type: "frame",

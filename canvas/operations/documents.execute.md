@@ -1,5 +1,14 @@
 # Creating and editing Canvas designs
 
+The Penkra app-command tool call has exactly one field: `command`. Put the full Canvas command in
+that string; do not send separate `input`, `filePath`, `documentId`, or `code` fields. Prefer flags:
+
+```text
+canvas documents execute --documentId <document-id> --code 'Update("#x", {name: "y"}); return "x";'
+```
+
+For a read-only check, use the same form with `--code 'return Get("#x")[0]?.node.name;'`.
+
 Use `documents.execute` to inspect or change the contents of one Canvas document. It can create and
 edit complete visual compositions, generate or place images, and render exact document nodes for
 review. It runs one bounded JavaScript program against a private document clone and commits all
@@ -8,6 +17,27 @@ changes atomically. It does not operate the editor UI.
 Keep one execution focused on one coherent design intent. A full slide, screen, component, or
 focused repair can involve many nodes and still be one intent. Separate unrelated changes so each
 result can be reviewed and, while it remains the document head, undone as one unit.
+
+## Start from the document's module
+
+Every Canvas document has a `module`: `generic`, `deck`, `web`, or `mobile`. A generic document is
+for flexible visual work and can be extracted as images, SVG, or PDF. A deliverable module defines
+what the document eventually exports to. An untouched generic document can use `SetModule` to
+adopt `deck`, `web`, or `mobile`; Canvas rejects that change after role-bearing frames exist.
+
+That module-specific part lives in a Skill. Load the one matching the document before doing
+substantial work:
+
+| Module | Skill | Produces |
+| --- | --- | --- |
+| `generic` | — | Editable visual designs and extracted PNG, SVG, or PDF files |
+| `deck` | `canvas-deck` | A `.pptx` presentation |
+| `web` | `canvas-web` | HTML and CSS |
+| `mobile` | `canvas-mobile` | SwiftUI or Jetpack Compose source |
+
+`documents.list` reports the module. For a deliverable module, skip the Skill only for a change that is plainly local — fixing
+a colour, correcting a typo — and load it before adding, removing, or restructuring the frames that
+export.
 
 ## A productive design loop
 
@@ -18,8 +48,7 @@ result can be reviewed and, while it remains the document head, undone as one un
 4. Use `TakeScreenshot` after the change and judge the rendered result, not merely the script result.
 5. Correct the underlying layout, hierarchy, sizing, or style when the review exposes a problem.
 
-Preserve approved content, brand choices, reusable structure, and newer collaborative work. When
-creating multiple directions, make their concepts genuinely distinct rather than changing only
+When creating multiple directions, make their concepts genuinely distinct rather than changing only
 colors or spacing.
 
 ## Document structure
@@ -75,6 +104,23 @@ Use top-level frames for slides, screens, pages, and reusable component definiti
 already contains the `starterFrameId` returned by `documents.create`; update or replace that frame
 for the first design instead of leaving it underneath another frame.
 
+## Frames that export
+
+Some top-level frames carry a `role`, and that role is what makes a frame an export unit — a slide,
+a page, a route, a screen. `documents.create` stamps the role on the starter frame from the module's
+preset. A frame you add yourself has no role unless you set one, and `documents.export` rejects a
+frame whose role does not match the export it was asked for.
+
+Most frames have no role, and that is correct: components, scratch work, and nested structure are
+not export units. Two rules apply to the ones that do:
+
+- A role-bearing frame is a top-level sibling. It must never contain another role-bearing frame.
+- A reusable component must not live inside a role-bearing frame. Keep components at the document
+  root and place `ref` instances into slides, pages, routes, and screens.
+
+The valid roles, the sizing each one needs, and how to add another are module-specific. They are in
+the module's Skill.
+
 ## Layout and sizing
 
 Frames support `layout: "horizontal"`, `layout: "vertical"`, and `layout: "none"`. A frame with no
@@ -90,6 +136,10 @@ composition. Horizontal and vertical layouts arrange their direct children with:
 Children can use `width: "fill_container"` or `height: "fill_container"`. Containers can use
 `"fit_content"`. Avoid circular sizing—for example, a fit-content parent whose only child fills
 the parent on the same axis.
+
+`fill_container` requires a parent and is invalid on a top-level screen, slide, route, or component
+definition. Give a top-level component a concrete or fit-content size. When an instance must span a
+specific container, put the `ref` inside that container and size the instance there.
 
 In an auto-layout frame, ordinary child `x` and `y` values do not control placement. Set
 `layoutPosition: "absolute"` only when a child deliberately leaves layout flow, such as a badge or
@@ -147,7 +197,7 @@ Insert("#container", {
 
 ## Typography
 
-Text must have visible `fill`. Use `fontFamily`, `fontSize`, `fontWeight`, `fontStyle`,
+Text must have a visible `fill`, either directly or through a named style. Use `fontFamily`, `fontSize`, `fontWeight`, `fontStyle`,
 `letterSpacing`, `lineHeight`, `textAlign`, and `textAlignVertical` deliberately. `lineHeight` is a
 multiplier such as `1.2`, not a pixel measurement.
 
@@ -264,6 +314,9 @@ do not use gradients, blur, and shadows as substitutes for hierarchy and composi
 
 Use native `type: "icon"` nodes for interface and symbolic icons. They remain identifiable and
 editable. Supply the exact `library` and `icon`, explicit width and height, and a visible fill.
+When the exact identifier is not already known, use `canvas icons search` first. It searches the
+catalog bundled with the installed Canvas version and returns identifiers that can be copied
+directly into the node. Do not guess a name or approximate a catalog symbol with primitive shapes.
 Supported libraries are:
 
 - `lucide`;
@@ -286,21 +339,27 @@ const continueIcon = {
 };
 ```
 
-If an icon does not render, verify its exact library-specific name or choose a known equivalent
-from the same library. Do not replace ordinary interface icons with generated raster images.
+Lucide and Feather use hyphenated names. Material Symbols use underscore names and accept weights
+from 100 through 700. Phosphor search results include its named variants; base Phosphor icons accept
+weights 100, 300, 400, and 700. Copy search results exactly. If one does not communicate the intended
+meaning when rendered, search for a nearby ordinary term and compare native alternatives.
 
 ## Reusable components and instances
 
-A reusable component is a frame with `reusable: true`. An instance is a `ref` node whose `ref`
-points to that frame ID. Put per-instance changes in the ref's `descendants` object, keyed by a
-source descendant ID or slash-separated descendant path.
+A frame becomes a component definition when a `ref` node points to its ID. Declare the values an
+instance may customize in the source frame's typed `properties`. Bind those properties to supported
+fields with `bind`, then supply per-instance values through the ref's `props`. This keeps the
+component interface explicit and type-checked without adding component status to an ordinary frame.
 
 ```js
 Insert(null, {
   id: "labeled-component",
   type: "frame",
   name: "Labeled component",
-  reusable: true,
+  properties: {
+    label: { type: "string", default: "Label" },
+    tone: { type: "enum", values: ["primary", "quiet"], default: "primary" }
+  },
   layout: "horizontal",
   width: "fit_content",
   padding: [12, 18],
@@ -312,7 +371,8 @@ Insert(null, {
   children: [{
     id: "component-label",
     type: "text",
-    content: "Label",
+    content: "",
+    bind: { content: "$props.label" },
     textGrowth: "auto",
     fontFamily: "Inter",
     fontSize: 14,
@@ -325,20 +385,119 @@ Insert("#instance-container", {
   id: "labeled-instance",
   type: "ref",
   ref: "labeled-component",
-  descendants: {
-    "component-label": { content: "Updated label" }
-  }
+  props: { label: "Updated label", tone: "quiet" }
 });
 ```
 
-The selector walker traverses source `children`; it does not expand an instance into synthetic
-children. Therefore `Get` cannot select a rendered instance descendant. Update the ref's
-`descendants`, or edit the reusable source when every instance should change.
+The selector walker traverses authored source `children`; it does not expose the resolved rendering
+of a component instance as editable synthetic children. Update the instance's declared `props`, or
+edit the source frame when every instance should change. If a value needs per-instance control,
+add it to the source frame's typed property interface and bind it deliberately.
 
-Canvas preserves existing variables, themes, imported resources, advanced content, and unknown
-future fields. This operation does not author document-root variables or themes. Keep existing
-`$variable` references and update the smallest supported node rather than replacing surrounding
-structures.
+Component properties may be `string`, `number`, `boolean`, `color`, `enum`, `icon`, or `node`.
+`bind` accepts a direct `$props.name` reference; a `color` property can drive `fill` or `stroke`,
+not just text content. It does not accept expressions such as `!$props.filled`. Use `visible`
+conditions to show or hide complementary layers, and property-conditional values for visual
+states. For example, one input component can use:
+
+Choose one mechanism for each change. Use a **variant set** when states have distinct authored
+layouts or child structure. Use a **conditional property** for a simple color, spacing, or other
+value change. Use `visible` with `not` or `eq` for a simple layer swap. Do not duplicate a component
+into variants merely to recolor it, and do not mix variants and conditions to control the same
+change.
+
+```js
+properties: {
+  state: { type: "enum", values: ["default", "focus", "invalid"], default: "default" },
+  filled: { type: "boolean", default: false },
+  ink: { type: "color", default: "#1F2329" }
+}
+// On the placeholder text:
+visible: { op: "eq", arg: { prop: "filled" }, value: false }
+// On the entered text:
+visible: { op: "eq", arg: { prop: "filled" }, value: true },
+bind: { fill: "$props.ink" }
+// On the outline shape:
+stroke: [
+  { value: "#C8CBD1" },
+  { value: "#3675F5", when: { props: { state: "focus" } } },
+  { value: "#D73742", when: { props: { state: "invalid" } } }
+]
+```
+
+Conditions support `eq`, `neq`, `in`, `not`, `and`, and `or`, along with null and numeric
+comparisons. Keep the enum values explicit so invalid states fail validation. Removing a property
+through `Update` or `Replace` requires removing its source bindings and conditions in the same
+edit; otherwise the edit fails without saving. An accepted edit removes that property from local
+instances atomically.
+Older instances that still carry a removed property are reported by inspection; rendering and
+extraction ignore that stale value and report an export consequence instead of failing. New edits
+cannot introduce an undeclared instance property.
+
+For distinct layouts, put `variantSet` on one leader frame. The leader's own tree is its default
+layout; each other authored layout is a separate, roleless frame in the same document. Every mapping
+must name **all** variant properties and point to an authored frame. Member frames inherit the
+leader's property interface; do not declare duplicate `properties` on them. Refs always target the
+leader and choose their state through `props`:
+
+```js
+// On the leader frame `input-field`, with its default visual children:
+properties: {
+  state: { type: "enum", values: ["default", "focus", "invalid"], default: "default" },
+  size: { type: "enum", values: ["regular", "small"], default: "regular" },
+  label: { type: "string", default: "Name" }
+},
+variantSet: {
+  properties: ["state", "size"],
+  variants: [
+    { when: { state: "default", size: "regular" }, ref: "input-field" },
+    { when: { state: "focus", size: "regular" }, ref: "input-field-focus" },
+    { when: { state: "invalid", size: "regular" }, ref: "input-field-invalid" }
+  ]
+}
+// A separate roleless frame `input-field-focus` authors the focus layout.
+// An instance uses: { type: "ref", ref: "input-field", props: { state: "focus", size: "regular" } }
+```
+
+Combinations are intentionally sparse: `focus + small` in this example is **not** available. Canvas
+requires an exact authored match and reports a clear error for a missing combination; it never
+selects a nearest variant. The instance picker offers only values compatible with the other current
+choices. This explicit rule also makes the design safe to port to code, where every supported state
+combination must exist. If a simple visual difference does not warrant another layout, use the
+conditional mechanisms above instead.
+
+## What this operation leaves alone
+
+Canvas preserves existing variables, axes, paragraph styles, imported resources, advanced content, and unknown
+future fields. Use `GetVariables()`, `GetAxes()`, and `GetParagraphStyles()` to inspect document-root definitions;
+`SetVariable(name, definition)`, `SetAxis(name, definition)`, and `SetParagraphStyle(name, definition)` create or update one definition
+without replacing unrelated definitions. For example:
+
+```js
+SetAxis("appearance", { modes: [{ name: "light" }, { name: "dark" }] });
+SetVariable("ink", {
+  tokenType: "color",
+  cascade: [{ value: "#111111" }, { value: "#eeeeee", when: { appearance: "dark" } }]
+});
+SetParagraphStyle("title", { fontSize: 24, fontWeight: 600, fill: "$ink" });
+Update("#heading", { style: "title" });
+```
+
+Variable types and axis modes are validated before the edit commits. Keep existing `$variable`
+references and update the smallest supported node rather than replacing surrounding structures.
+Use `${variable}` for new references; exact `$variable` values remain supported for older documents.
+On text, `style` supplies the whole-text default; a paragraph's `style` overrides it, and
+character marks override both. A named style can itself contain variable references, including
+mode-specific colors. A frame's `modes` selects an axis mode for its subtree, including nested
+component instances. A ref's own `modes` overrides the inherited mode for that instance.
+
+`documents.execute` returns review-issue counts in `issueSummary` when `inspected` is true and up to 20
+prioritized issues in `issues` by default. Set `issueDetail: "all"` for a full audit; the
+default sample does not mean omitted issues were resolved.
+
+Preserve approved content, brand decisions, reusable structure, and newer collaborative work.
+Prefer the smallest change that achieves the intent: update a property rather than replacing a node,
+and replace a node rather than rebuilding its parent.
 
 ## Selecting and inspecting
 
@@ -350,12 +509,25 @@ structures.
 - `parent-id/child-id` for an exact source hierarchy path;
 - `*` for every source node.
 
-The default and maximum result limit is 1,000. Narrow the selector or pass `{ limit: number }`.
-Operations that require one target reject zero or multiple matches rather than guessing.
+Selectors are strings. Pass `{ limit: number }` to bound how many matches come back; it defaults to
+1,000. Prefer a selector narrow enough that the limit does not matter — an exact ID or source path
+when you know the node, a type or name when you are surveying. Operations that require one target
+reject zero or multiple matches rather than guessing.
 
 Without a visitor, `Get` returns immutable contexts. Each contains a cloned `node`, cloned `parent`
 or `null`, sibling `index`, slash-separated `path`, resolved `bounds`, and reported `problems`.
 With a visitor, Canvas invokes it once per match and returns the match count.
+
+`bounds` is the node's resolved absolute rectangle after component instances and layout have been
+evaluated: `{ x, y, width, height }`. It is useful for answering concrete geometry questions such as
+whether two items align, how large a frame renders, or whether a child extends outside a clipping
+ancestor.
+
+`problems` contains deterministic issues Canvas can establish for that exact node: unresolved or
+unsupported render data, missing text content or fill, and content extending beyond an ancestor that
+clips it. An empty array does not mean that a design is attractive, legible, well composed, free of
+unwanted overlap, or faithful to the brief. Those judgments require `TakeScreenshot` and visual
+review.
 
 ```js
 const [frame] = Get("#selected-frame");
@@ -370,8 +542,10 @@ return Get("type:text", ({ node, parent, bounds }) => {
 ```
 
 Node data reflects the private clone at the time of that `Get`. Resolved bounds and problems come
-from pre-execution render inspection. After mutations, use `TakeScreenshot` for visual review and a
-following read-only execution when fresh measurements or problem analysis matter.
+from pre-execution inspection using stable source-layout text metrics, independent of renderer font
+load timing. Parent-overflow severity is based on the largest edge protrusion: up to 6px is minor,
+over 6px through 24px is major, and over 24px is critical. After mutations, use `TakeScreenshot` for
+visual review and a following read-only execution when fresh measurements or problem analysis matter.
 
 ## Editing operations
 
@@ -415,6 +589,24 @@ Canvas stores the image before commit and replaces a temporary source with a dur
 asset. Give generation prompts concrete art direction: subject, composition, camera or illustration
 style, palette, lighting, negative space, and the intended crop. Avoid requesting text inside an
 image when editable Canvas text would be clearer.
+
+Imported SVGs remain durable SVG assets and render from retained vector geometry at the current
+Canvas scale. They do not need conversion merely to stay sharp. Use
+`ConvertSvgToVectors(target, options?)` only when the artwork itself must become native editable
+Canvas paths. The default creates a copy offset by 24 pixels and preserves the placed SVG; pass a
+numeric `offset` to change that spacing. `{ mode: "replace" }` replaces the selected image node.
+Conversion is fail-closed: if Canvas cannot represent an SVG feature exactly as editable paths, the
+whole execution fails without changing the document.
+
+```js
+const editableLogo = ConvertSvgToVectors("#placed-logo");
+Print({ editableLogo });
+TakeScreenshot(["#placed-logo", editableLogo]);
+```
+
+```js
+ConvertSvgToVectors("#placed-mark", { mode: "replace" });
+```
 
 ```js
 Insert("#image-container", {
@@ -467,9 +659,13 @@ Use the structured result as evidence for what happened:
   `null` for a read-only execution;
 - `touchedNodeIds` lists nodes directly affected by mutation calls;
 - `prints` contains values sent through `Print`, while `result` contains the script's returned value;
+- `svgConversions` reports each converted source, created native node, exact shape count, mode, and
+  fidelity result;
 - `inspection` reports post-execution bounds and problems for touched nodes, including deletion
   markers; the contexts returned by `Get` during the script use pre-execution inspection;
-- `issues` reports problems found while validating or rendering the resulting document;
+- `issueSummary.inspected` says whether review ran; when true, it reports complete counts,
+  while `issues` returns a prioritized sample
+  unless `issueDetail: "all"` was requested;
 - `screenshots` describes the rendered PNG returned as image content.
 
 Do not infer visual correctness from `changed`, touched IDs, or an empty script error. Check

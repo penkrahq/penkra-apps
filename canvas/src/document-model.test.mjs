@@ -15,6 +15,7 @@ import {
   materialize,
   mutate,
   reconcileDocumentPayload,
+  applyIncrementalDocumentPayload,
   restoreDocumentModel,
 } from "./document-model.mjs";
 
@@ -104,6 +105,42 @@ test("Canvas applies missed lower-sequence updates after its offline update adva
   local.doc.destroy();
 });
 
+test("Canvas catch-up advances its fetched watermark without replacing the snapshot", () => {
+  const model = createDocumentModel({ children: [] });
+  const remote = createDocumentModel({ children: [] });
+  mutate(remote, { kind: "insert-node", parentId: null, position: 0, node: { id: "remote", type: "frame", children: [] } });
+  const result = applyIncrementalDocumentPayload(model, {
+    requiresSnapshot: false,
+    latestSequence: 14,
+    updates: [{ sequence: 14, update: encodeState(remote) }],
+  }, { lastSequence: 12, lastCatchUpSequence: 9 });
+
+  assert.deepEqual(result, {
+    requiresSnapshot: false,
+    changed: true,
+    lastSequence: 14,
+    lastCatchUpSequence: 14,
+  });
+  assert.equal(materialize(model).children[0].id, "remote");
+});
+
+test("Canvas catch-up leaves the model untouched when the server requires a newer snapshot", () => {
+  const model = createDocumentModel({ children: [] });
+  const result = applyIncrementalDocumentPayload(model, {
+    requiresSnapshot: true,
+    latestSequence: 20,
+    updates: [],
+  }, { lastSequence: 12, lastCatchUpSequence: 9 });
+
+  assert.deepEqual(result, {
+    requiresSnapshot: true,
+    changed: false,
+    lastSequence: 12,
+    lastCatchUpSequence: 9,
+  });
+  assert.deepEqual(materialize(model).children, []);
+});
+
 test("remote update application reports whether Yjs state actually changed", () => {
   const source = createDocumentModel({ version: "2.17", children: [] });
   const target = createDocumentModel({ version: "2.17", children: [] });
@@ -151,6 +188,21 @@ test("Canvas undo tracks local edits and leaves remote edits intact", () => {
 
   assert.equal(materialize(model).children[0].width, 100);
   assert.equal(materialize(model).children[0].fill, "#ffffff");
+  undo.destroy();
+  model.doc.destroy();
+});
+
+test("Canvas undo tracks root axes, variables and flows with node edits", () => {
+  const model = createDocumentModel({ version: "2.17", axes: {}, variables: {}, flows: [], children: [] });
+  const undo = createUndoManager(model);
+  model.doc.transact(() => {
+    model.documentFields.set("axes", { appearance: { modes: [{ name: "light" }, { name: "dark" }] } });
+    model.documentFields.set("variables", { ink: { tokenType: "color", cascade: [{ value: "#111111" }] } });
+    model.documentFields.set("flows", [{ id: "next" }]);
+  }, LOCAL_ORIGIN);
+  assert.equal(undo.canUndo(), true);
+  undo.undo();
+  assert.deepEqual(materialize(model), { version: "2.17", axes: {}, variables: {}, flows: [], children: [] });
   undo.destroy();
   model.doc.destroy();
 });

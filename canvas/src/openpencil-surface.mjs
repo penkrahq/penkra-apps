@@ -1,31 +1,36 @@
 import { createApp, h, ref, watch } from "vue";
 import {
-  computeAllLayouts,
   getCanvasKit,
   fontManager,
   provideEditor,
   useCanvas,
   useCanvasInput,
   useTextEdit,
-} from "../vendor/open-pencil/engine.mjs";
+} from "../vendor/open-pencil/engine.source.mjs";
 
 import {
   createOpenPencilEditor,
+  createOpenPencilInstanceHydrator,
   fitOpenPencilDesign,
   findPenNode,
   isOpenPencilEditableNode,
   refreshOpenPencilEditor,
+  refreshOpenPencilImageAssets,
   sceneEventToPenMutations,
   sceneNodePropertySnapshot,
   sceneNodeInsertionMutation,
   sceneNodePosition,
   sceneTextEditCommitMutations,
 } from "./openpencil-engine.mjs";
+import { prepareOpenPencilRenderDocument } from "./openpencil-render-document.mjs";
 import { bindCanvasThemeBackground } from "./canvas-theme.mjs";
 import { preparePencilScriptRuntime } from "./pencil-script-runtime.mjs";
 import { collectPencilDocumentFonts } from "./pencil-resources.mjs";
 import { createLayeredSurfaceReadiness } from "./surface-readiness.mjs";
 import { createTimeShaderAnimation } from "./time-shader-animation.mjs";
+import { createShaderPresence } from "./shader-presence.mjs";
+import { rasterizeSvgWithCanvasKit } from "./svg-rasterization.mjs";
+import { createSurfaceMutationBoundary } from "./surface-mutation-boundary.mjs";
 
 let canvasKitReady;
 export function prepareOpenPencilEngine() {
@@ -38,23 +43,36 @@ export function prepareOpenPencilEngine() {
   return canvasKitReady;
 }
 
+export async function rasterizeOpenPencilSvgAsset(bytes) {
+  return rasterizeSvgWithCanvasKit(bytes, await prepareOpenPencilEngine());
+}
+
 export function mountOpenPencilSurface(element, document, callbacks = {}) {
   let sourceDocument = document;
+  const initialPreparedDocument = callbacks.preparedDocument
+    ?? prepareOpenPencilRenderDocument(document, { assets: callbacks.assets });
+  let renderDocument = initialPreparedDocument.document;
   registerDocumentFonts(document, callbacks.assets);
   const editor = createOpenPencilEditor(document, {
     getViewportSize: () => ({ width: element.clientWidth, height: element.clientHeight }),
     assets: callbacks.assets,
-    preparedDocument: callbacks.preparedDocument,
+    preparedDocument: initialPreparedDocument,
+    deferExternalInstances: true,
   });
   const unbindCanvasTheme = bindCanvasThemeBackground(editor, element);
   let sceneValues = captureSceneValues(editor);
+  const instanceHydrator = createOpenPencilInstanceHydrator({
+    editor,
+    document: renderDocument,
+    getViewportSize: () => ({ width: element.clientWidth, height: element.clientHeight }),
+    onHydrated: (instanceIds) => {
+      sceneValues = captureSceneValues(editor);
+      callbacks.onGraphHydrated?.(instanceIds);
+    },
+  });
   let textEditSession = null;
-  let historyMutations = null;
-  const emitMutations = (mutations) => {
-    if (!mutations.length) return;
-    if (historyMutations) historyMutations.push(...mutations);
-    else callbacks.onMutations?.(mutations);
-  };
+  const mutationBoundary = createSurfaceMutationBoundary(callbacks.onMutations);
+  const emitMutations = mutationBoundary.emit;
   if (callbacks.viewport) {
     editor.state.panX = callbacks.viewport.panX;
     editor.state.panY = callbacks.viewport.panY;
@@ -63,14 +81,19 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
 
   let refreshingDocument = false;
   let visible = callbacks.visible ?? true;
-  const hasTimeShader = () => [...editor.graph.nodes.values()].some((node) => node.fills?.some(
-    (fill) => fill.pencilShader?.uniforms?.some(({ automatic }) => automatic === "time"),
-  ));
-  const hasMouseShader = () => [...editor.graph.nodes.values()].some((node) => node.fills?.some(
-    (fill) => fill.pencilShader?.uniforms?.some(({ automatic }) => automatic === "mouse"),
-  ));
+  let hydrationFrame = null;
+  const hydrateVisibleInstances = () => {
+    hydrationFrame = null;
+    if (visible) mutationBoundary.runRendererSync(() => instanceHydrator.hydrateVisible());
+  };
+  const scheduleVisibleInstanceHydration = () => {
+    if (!visible || hydrationFrame !== null) return;
+    hydrationFrame = requestAnimationFrame(hydrateVisibleInstances);
+  };
+  let sceneCanvasElement = null;
+  const shaderPresence = createShaderPresence(editor.graph);
   const updateShaderMouse = (event) => {
-    if (!hasMouseShader()) return;
+    if (!shaderPresence.hasMouse()) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const point = {
       x: (event.clientX - bounds.left - editor.state.panX) / editor.state.zoom,
@@ -83,7 +106,7 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
     requestRepaint: () => editor.requestRepaint(),
   });
   const reconcileTimeShaderAnimation = () => {
-    timeShaderAnimation.setActive(visible && hasTimeShader());
+    timeShaderAnimation.setActive(visible && shaderPresence.hasTime());
   };
   reconcileTimeShaderAnimation();
   const fitDesignInView = () => {
@@ -96,14 +119,20 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
   };
   const disposers = [
     editor.onEditorEvent("selection:changed", (selectedIds) => {
-      if (!refreshingDocument) callbacks.onSelection?.(selectedIds);
+      if (!refreshingDocument && !mutationBoundary.isRendererSyncing()) callbacks.onSelection?.(selectedIds);
     }),
-    editor.onEditorEvent("viewport:changed", (viewport) => callbacks.onViewport?.(viewport)),
+    editor.onEditorEvent("viewport:changed", (viewport) => {
+      callbacks.onViewport?.(viewport);
+      scheduleVisibleInstanceHydration();
+    }),
     editor.onEditorEvent("tool:changed", (tool) => callbacks.onTool?.(tool)),
     editor.onEditorEvent("node:updated", (nodeId, changes) => {
       const previous = sceneValues.get(nodeId);
       sceneValues.set(nodeId, { ...previous, ...changes });
-      reconcileTimeShaderAnimation();
+      if (Object.hasOwn(changes, "fills") && shaderPresence.update(editor.graph.getNode(nodeId))) {
+        reconcileTimeShaderAnimation();
+      }
+      if (mutationBoundary.isRendererSyncing()) return;
       if (textEditSession?.nodeId === nodeId) return;
       const sourceNode = findPenNode(sourceDocument, nodeId);
       if (editor.state.selectedIds.has(nodeId) && sourceNode && !isOpenPencilEditableNode(sourceNode)) {
@@ -116,14 +145,15 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
         nodeId,
         changes,
         previous,
-        { requireSelected: historyMutations === null },
+        { requireSelected: !mutationBoundary.isReplayingHistory() },
       );
       emitMutations(mutations);
     }),
     editor.onEditorEvent("node:created", (node) => {
       sceneValues.set(node.id, sceneNodePropertySnapshot(node));
-      reconcileTimeShaderAnimation();
-      const insertion = historyMutations
+      if (shaderPresence.update(node)) reconcileTimeShaderAnimation();
+      if (mutationBoundary.isRendererSyncing()) return;
+      const insertion = mutationBoundary.isReplayingHistory()
         ? callbacks.restoreDeletedNode?.(node.id) ?? sceneNodeInsertionMutation(editor, node)
         : sceneNodeInsertionMutation(editor, node);
       if (!insertion) {
@@ -134,10 +164,13 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
     }),
     editor.onEditorEvent("node:deleted", (nodeId) => {
       sceneValues.delete(nodeId);
+      const changedTimeShader = shaderPresence.remove(nodeId);
+      if (changedTimeShader) reconcileTimeShaderAnimation();
+      if (mutationBoundary.isRendererSyncing()) return;
       emitMutations([{ kind: "delete-node", nodeId }]);
-      reconcileTimeShaderAnimation();
     }),
     editor.onEditorEvent("node:reparented", (nodeId, _oldParentId, newParentId) => {
+      if (mutationBoundary.isRendererSyncing()) return;
       const pageIds = new Set(editor.graph.getPages(true).map((page) => page.id));
       const node = editor.graph.getNode(nodeId);
       const position = node ? sceneNodePosition(editor, node) : null;
@@ -153,6 +186,7 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
       }]);
     }),
     editor.onEditorEvent("node:reordered", (nodeId, parentId, index) => {
+      if (mutationBoundary.isRendererSyncing()) return;
       const pageIds = new Set(editor.graph.getPages(true).map((page) => page.id));
       emitMutations([{
         kind: "move-node",
@@ -168,20 +202,25 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
       provideEditor(editor);
       const sceneCanvasRef = ref(null);
       const overlayCanvasRef = ref(null);
+      watch(sceneCanvasRef, (canvas) => { sceneCanvasElement = canvas; }, { flush: "sync" });
       const surfaceReady = ref(false);
       const onLayerReady = createLayeredSurfaceReadiness({
         layerCount: 2,
-        finalizeLayout: () => {
-          for (const page of editor.graph.getPages()) computeAllLayouts(editor.graph, page.id);
-        },
         prepareViewport: () => {
-          if (callbacks.viewport) return;
+          if (callbacks.selectedId) mutationBoundary.runRendererSync(
+            () => instanceHydrator.hydrateForNode(callbacks.selectedId),
+          );
+          if (callbacks.viewport) {
+            hydrateVisibleInstances();
+            return;
+          }
           if (callbacks.selectedId && editor.graph.getNode(callbacks.selectedId)) {
             editor.select([callbacks.selectedId]);
             editor.zoomToSelection();
           } else {
             fitDesignInView();
           }
+          hydrateVisibleInstances();
         },
         requestRender: () => editor.requestRender(),
         scheduleReveal: (reveal) => requestAnimationFrame(reveal),
@@ -193,7 +232,7 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
       useCanvas(sceneCanvasRef, editor, {
         layer: "scene",
         showRulers: false,
-        recomputeLayoutAfterFonts: false,
+        recomputeLayoutAfterFonts: callbacks.recomputeLayoutAfterFonts ?? true,
         onPerformance: (name, duration, details) => callbacks.onPerformance?.(
           name,
           duration,
@@ -203,7 +242,7 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
       });
       const overlayCanvas = useCanvas(overlayCanvasRef, editor, {
         layer: "overlays",
-        showRulers: true,
+        showRulers: callbacks.showRulers ?? true,
         recomputeLayoutAfterFonts: false,
         onPerformance: (name, duration, details) => callbacks.onPerformance?.(
           name,
@@ -263,6 +302,9 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
   const app = createApp(Surface);
   app.config.errorHandler = (error) => callbacks.onError?.(error);
   app.mount(element);
+  if (callbacks.selectedId) mutationBoundary.runRendererSync(
+    () => instanceHydrator.hydrateForNode(callbacks.selectedId),
+  );
   if (callbacks.selectedId && editor.graph.getNode(callbacks.selectedId)) {
     editor.select([callbacks.selectedId]);
   }
@@ -271,34 +313,74 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
     editor,
     fitDesignInView,
     undo() {
-      return replayHistory(() => editor.undoAction());
+      return mutationBoundary.replayHistory(() => editor.undoAction());
     },
     redo() {
-      return replayHistory(() => editor.redoAction());
+      return mutationBoundary.replayHistory(() => editor.redoAction());
     },
     replaceDocument(nextDocument, selectedId, preparedDocument = null) {
       refreshingDocument = true;
       try {
-        sourceDocument = nextDocument;
-        registerDocumentFonts(nextDocument, callbacks.assets);
-        refreshOpenPencilEditor(
-          editor,
-          nextDocument,
-          selectedId,
-          callbacks.assets,
-          preparedDocument,
-        );
-        sceneValues = captureSceneValues(editor);
-        reconcileTimeShaderAnimation();
+        mutationBoundary.runRendererSync(() => {
+          sourceDocument = nextDocument;
+          registerDocumentFonts(nextDocument, callbacks.assets);
+          const nextPreparedDocument = preparedDocument
+            ?? prepareOpenPencilRenderDocument(nextDocument, { assets: callbacks.assets });
+          const nextRenderDocument = nextPreparedDocument.document;
+          if (selectedId) instanceHydrator.hydrateForNode(selectedId);
+          const preservedInstanceIds = instanceHydrator.hydratedInstanceIds();
+          refreshOpenPencilEditor(
+            editor,
+            nextDocument,
+            selectedId,
+            callbacks.assets,
+            nextPreparedDocument,
+            {
+              deferExternalInstances: true,
+              hydrateInstanceIds: [...preservedInstanceIds],
+            },
+          );
+          renderDocument = nextRenderDocument;
+          instanceHydrator.replaceDocument(renderDocument, [...preservedInstanceIds]);
+          if (selectedId) instanceHydrator.hydrateForNode(selectedId);
+          instanceHydrator.hydrateVisible();
+          sceneValues = captureSceneValues(editor);
+          shaderPresence.replaceGraph(editor.graph);
+          reconcileTimeShaderAnimation();
+        });
       } finally {
         refreshingDocument = false;
       }
     },
+    refreshImageAssets() {
+      return mutationBoundary.runRendererSync(() => {
+        const changed = refreshOpenPencilImageAssets(editor, renderDocument, callbacks.assets);
+        if (changed > 0) sceneValues = captureSceneValues(editor);
+        return changed;
+      });
+    },
     setVisible(nextVisible) {
       visible = nextVisible;
       reconcileTimeShaderAnimation();
+      if (visible) scheduleVisibleInstanceHydration();
+    },
+    ensureInstanceDetail(nodeId) {
+      return mutationBoundary.runRendererSync(() => instanceHydrator.hydrateForNode(nodeId));
+    },
+    hasDeferredInstanceDetail(nodeId) {
+      return instanceHydrator.hasDeferredDetail(nodeId);
+    },
+    capturePreview(maxDimension = 640) {
+      if (!sceneCanvasElement?.width || !sceneCanvasElement?.height) return null;
+      const scale = Math.min(1, maxDimension / Math.max(sceneCanvasElement.width, sceneCanvasElement.height));
+      const preview = globalThis.document.createElement("canvas");
+      preview.width = Math.max(1, Math.round(sceneCanvasElement.width * scale));
+      preview.height = Math.max(1, Math.round(sceneCanvasElement.height * scale));
+      preview.getContext("2d")?.drawImage(sceneCanvasElement, 0, 0, preview.width, preview.height);
+      return preview.toDataURL("image/png").split(",", 2)[1] ?? null;
     },
     unmount() {
+      if (hydrationFrame !== null) cancelAnimationFrame(hydrationFrame);
       timeShaderAnimation.stop();
       unbindCanvasTheme();
       for (const dispose of disposers) dispose?.();
@@ -306,17 +388,6 @@ export function mountOpenPencilSurface(element, document, callbacks = {}) {
     },
   };
 
-  function replayHistory(action) {
-    if (historyMutations) return false;
-    historyMutations = [];
-    try {
-      action();
-      if (historyMutations.length) callbacks.onMutations?.(historyMutations);
-      return historyMutations.length > 0;
-    } finally {
-      historyMutations = null;
-    }
-  }
 }
 
 function registerDocumentFonts(document, assets) {

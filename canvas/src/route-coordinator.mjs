@@ -1,9 +1,12 @@
 export function createRouteCoordinator({
   isDocumentOpen,
   openDocument,
+  restoreDocument = openDocument,
+  onRouteError = () => undefined,
   setRoute,
   showDocumentUnavailable,
   showLibrary,
+  showFolder,
   showTrash,
 }) {
   let hostNavigationRequested = false;
@@ -23,15 +26,20 @@ export function createRouteCoordinator({
     return enqueue(showLibrary);
   };
 
+  const persistRoute = (route) => {
+    void Promise.resolve(setRoute(route)).catch(onRouteError);
+  };
+
   const handleHostNavigation = (input) => {
     hostNavigationRequested = true;
     return enqueue(() => {
       if (input.route === "/document" && input.state?.documentId) {
-        return openDocument(input.state.documentId);
+        return restoreDocument(input.state.documentId);
       }
       if (input.route === "/document-unavailable" && input.state?.documentId) {
         return showDocumentUnavailable(input.state);
       }
+      if (input.route === "/folder" && input.state?.folderId) return showFolder(input.state.folderId);
       if (input.route === "/trash") return showTrash();
       return showLibrary();
     });
@@ -41,25 +49,31 @@ export function createRouteCoordinator({
     enqueue(async () => {
       await openDocument(documentId);
       if (!isDocumentOpen(documentId)) return;
-      await setRoute({ route: "/document", state: { documentId } });
+      persistRoute({ route: "/document", state: { documentId } });
     });
 
   const navigateToLibrary = () =>
     enqueue(async () => {
       await showLibrary();
-      await setRoute({ route: "/" });
+      persistRoute({ route: "/" });
+    });
+
+  const navigateToFolder = (folderId) =>
+    enqueue(async () => {
+      await showFolder(folderId);
+      persistRoute({ route: "/folder", state: { folderId } });
     });
 
   const navigateToTrash = () =>
     enqueue(async () => {
       await showTrash();
-      await setRoute({ route: "/trash" });
+      persistRoute({ route: "/trash" });
     });
 
   const navigateToDocumentUnavailable = (input) =>
     enqueue(async () => {
       await showDocumentUnavailable(input);
-      await setRoute({ route: "/document-unavailable", state: input });
+      persistRoute({ route: "/document-unavailable", state: input });
     });
 
   return {
@@ -67,6 +81,7 @@ export function createRouteCoordinator({
     navigateToDocument,
     navigateToDocumentUnavailable,
     navigateToLibrary,
+    navigateToFolder,
     navigateToTrash,
     showDefaultLibrary,
   };

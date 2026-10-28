@@ -1,6 +1,16 @@
-export async function hydrateDocumentAssets(api, documentId, descriptors = [], current = new Map()) {
+export async function hydrateDocumentAssets(api, documentId, descriptors = [], current = new Map(), dependencies = {}) {
   const assets = current;
+  const rasterizeSvg = dependencies.rasterizeSvg;
   let changed = false;
+  const changedPaths = new Set();
+  const failures = [];
+  const retainedPaths = new Set(descriptors.map((descriptor) => descriptor.path));
+  for (const path of assets.keys()) {
+    if (retainedPaths.has(path)) continue;
+    assets.delete(path);
+    changed = true;
+    changedPaths.add(path);
+  }
   await Promise.all(descriptors.map(async (descriptor) => {
     const existing = assets.get(descriptor.path);
     if (
@@ -8,11 +18,25 @@ export async function hydrateDocumentAssets(api, documentId, descriptors = [], c
       && existing.sha256 === descriptor.sha256
       && Number(existing.size ?? existing.bytes.byteLength) === Number(descriptor.size)
     ) return;
-    const bytes = await api.readAsset(documentId, descriptor);
-    assets.set(descriptor.path, { ...descriptor, bytes });
-    changed = true;
+    try {
+      const bytes = await api.readAsset(documentId, descriptor);
+      assets.set(descriptor.path, await prepareAssetForRendering({ ...descriptor, bytes }, rasterizeSvg));
+      changed = true;
+      changedPaths.add(descriptor.path);
+    } catch (error) {
+      failures.push({ descriptor, error });
+    }
   }));
-  return { assets, changed };
+  return { assets, changed, changedPaths, failures };
+}
+
+export function isSvgAsset(asset) {
+  return asset?.mimeType === "image/svg+xml" || /\.svg$/iu.test(asset?.path ?? "");
+}
+
+export async function prepareAssetForRendering(asset, rasterizeSvg) {
+  if (!rasterizeSvg || !isSvgAsset(asset)) return asset;
+  return { ...asset, renderBytes: await rasterizeSvg(asset.bytes) };
 }
 
 export function hasUnloadedDocumentImages(document, assets) {

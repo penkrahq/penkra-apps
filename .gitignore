@@ -1,5 +1,6 @@
 node_modules/
 dist/
+/canvas/src/icon-chunks/
 /build/
 .DS_Store
 *.local
@@ -7,3 +8,9 @@ dist/
 canvas/build/
 canvas/app.js
 canvas/operations.js
+canvas/output/
+canvas/tmp/
+canvas/research/.openpencil-upstream-audit/
+canvas/compatibility/mobile-fixtures/swiftui/.build/
+tmp/
+*/TODO.md

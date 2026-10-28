@@ -7,6 +7,8 @@ import {
   transpilePencilShaderWebGL1,
 } from "./pencil-shader-runtime.mjs";
 import { normalizePencilMeshGradient } from "./pencil-mesh-gradient.mjs";
+import { normalizeStrokeDash } from "./stroke-dash.mjs";
+import { variantMemberProperties, variantSelection } from "./component-variants.mjs";
 
 const NUMERIC_PROPERTIES = new Set([
   "x",
@@ -46,7 +48,6 @@ const BOOLEAN_PROPERTIES = new Set([
 ]);
 const STRING_PROPERTIES = new Set([
   "fontFamily",
-  "fontWeight",
   "fontStyle",
   "content",
   "model",
@@ -54,11 +55,13 @@ const STRING_PROPERTIES = new Set([
   "icon",
   "color",
 ]);
+const NUMBER_OR_STRING_PROPERTIES = new Set(["fontWeight"]);
 const NUMERIC_ARRAY_PROPERTIES = new Set(["cornerRadius", "padding"]);
 const VARIABLE_PROPERTIES = new Set([
   ...NUMERIC_PROPERTIES,
   ...BOOLEAN_PROPERTIES,
   ...STRING_PROPERTIES,
+  ...NUMBER_OR_STRING_PROPERTIES,
   ...NUMERIC_ARRAY_PROPERTIES,
   "fill",
   "stroke",
@@ -66,19 +69,19 @@ const VARIABLE_PROPERTIES = new Set([
 ]);
 
 export function prepareOpenPencilRenderDocument(source, options = {}) {
-  const document = structuredClone(source);
-  const variables = source?.variables && typeof source.variables === "object"
-    ? source.variables
+  const document = lowerCanvasModelForOpenPencil(source);
+  const variables = document?.variables && typeof document.variables === "object"
+    ? document.variables
     : {};
   const defaultTheme = Object.fromEntries(
-    Object.entries(source?.themes ?? {})
+    Object.entries(document?.themes ?? {})
       .filter(([, values]) => Array.isArray(values) && typeof values[0] === "string")
       .map(([axis, values]) => [axis, values[0]]),
   );
   const issues = [];
+  const iconRequests = options.iconRequests;
   const assets = options.assets instanceof Map ? options.assets : new Map();
   const containerPath = typeof options.containerPath === "string" ? options.containerPath : "";
-  const libraryTrail = options.libraryTrail instanceof Set ? options.libraryTrail : new Set();
 
   const resolveReference = (reference, theme, trail = []) => {
     const name = reference.slice(1);
@@ -98,7 +101,52 @@ export function prepareOpenPencilRenderDocument(source, options = {}) {
   };
 
   const resolveValue = (value, property, theme, nodeId) => {
-    if (isVariableReference(value, property)) {
+    if (isInterpolatedVariableReference(value, property)) {
+      const references = [...value.matchAll(VARIABLE_INTERPOLATION_PATTERN)];
+      const isWholeReference = references.length === 1 && references[0][0] === value;
+      if (isWholeReference) {
+        const reference = `$${references[0][1]}`;
+        const resolved = resolveReference(reference, theme);
+        if (!resolved.ok) {
+          issues.push(variableIssue(nodeId, value, resolved.reason));
+          return safeFallback(property, value);
+        }
+        if (!validPropertyValue(property, resolved.value)) {
+          issues.push(variableIssue(
+            nodeId,
+            value,
+            `Variable ${value} resolved to an invalid ${property} value.`,
+          ));
+          return safeFallback(property, value);
+        }
+        return resolved.value;
+      }
+      if (!STRING_PROPERTIES.has(property) && !NUMBER_OR_STRING_PROPERTIES.has(property)) return value;
+      let failed = false;
+      const interpolated = value.replace(VARIABLE_INTERPOLATION_PATTERN, (token, name) => {
+        const resolved = resolveReference(`$${name}`, theme);
+        if (!resolved.ok) {
+          issues.push(variableIssue(nodeId, token, resolved.reason));
+          failed = true;
+          return "";
+        }
+        if (!["string", "number", "boolean"].includes(typeof resolved.value)) {
+          issues.push(variableIssue(
+            nodeId,
+            token,
+            `Variable ${token} cannot be interpolated as text.`,
+          ));
+          failed = true;
+          return "";
+        }
+        return String(resolved.value);
+      });
+      return failed && !validPropertyValue(property, interpolated)
+        ? safeFallback(property, value)
+        : interpolated;
+    }
+    // Legacy whole-value references remain readable in unmigrated documents.
+    if (isLegacyVariableReference(value, property)) {
       const resolved = resolveReference(value, theme);
       if (!resolved.ok) {
         issues.push(variableIssue(nodeId, value, resolved.reason));
@@ -156,7 +204,19 @@ export function prepareOpenPencilRenderDocument(source, options = {}) {
       }
       object[property] = resolveValue(value, property, theme, nodeId);
     }
-    if (object.type === "icon") compileIcon(object, issues, nodeId);
+    if (object.type === "text") {
+      const styleNames = new Set([object.style, ...(object.paragraphs ?? []).map((paragraph) => paragraph.style)].filter(Boolean));
+      if (styleNames.size) {
+        object.__canvasResolvedParagraphStyles = Object.fromEntries([...styleNames].filter((name) => document.paragraphStyles?.[name]).map((name) => [name, resolveObject(structuredClone(document.paragraphStyles[name]), theme, nodeId)]));
+        const wholeStyle = object.style && object.__canvasResolvedParagraphStyles[object.style];
+        if (wholeStyle) {
+          for (const property of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "fill", "underline", "strikethrough"]) {
+            if (wholeStyle[property] !== undefined) object[property] = wholeStyle[property];
+          }
+        }
+      }
+    }
+    if (object.type === "icon") compileIcon(object, issues, nodeId, iconRequests);
     normalizePencilNode(object, issues, nodeId);
     canonicalizeResourceReference(object, containerPath);
     if (object.type === "shader") compileShader(object, assets, issues, nodeId);
@@ -171,12 +231,312 @@ export function prepareOpenPencilRenderDocument(source, options = {}) {
   };
 
   for (const node of document.children ?? []) resolveObject(node, defaultTheme);
-  document.children.push(...prepareImportedComponents(source, assets, issues, containerPath, libraryTrail));
-  compileDescendantIcons(document.children, issues);
+  compileDescendantIcons(document.children, issues, iconRequests);
   return { document, issues };
 }
 
-function compileDescendantIcons(nodes, issues) {
+export function collectPencilRenderIconRequests(source) {
+  const iconRequests = [];
+  prepareOpenPencilRenderDocument(source, { iconRequests });
+  return iconRequests;
+}
+
+export function lowerCanvasModelForOpenPencil(source) {
+  const document = structuredClone(source);
+  const memberProperties = variantMemberProperties(document);
+  walkCanvasNodes(document.children, (node) => {
+    if (memberProperties.has(node.id) && !node.properties) node.properties = structuredClone(memberProperties.get(node.id));
+  });
+  compileCanvasConditionsForRendering(document);
+  if (isRecord(document.axes)) {
+    document.themes = Object.fromEntries(Object.entries(document.axes).map(([axis, definition]) => [
+      axis,
+      (definition?.modes ?? []).map((mode) => mode.name),
+    ]));
+  }
+  document.variables = Object.fromEntries(Object.entries(document.variables ?? {}).map(([name, definition]) => [
+    name,
+    definition && Array.isArray(definition.cascade)
+      ? {
+          type: definition.tokenType,
+          value: definition.cascade.map((entry) => ({
+            value: structuredClone(entry.value),
+            ...(entry.when ? { theme: structuredClone(entry.when) } : {}),
+          })),
+        }
+      : structuredClone(definition),
+  ]));
+  const nodes = new Map();
+  walkCanvasNodes(document.children, (node) => {
+    if (typeof node?.id === "string") nodes.set(node.id, node);
+    if (isRecord(node?.modes)) {
+      node.theme = structuredClone(node.modes);
+      delete node.modes;
+    }
+  });
+  walkCanvasNodes(document.children, (instance) => {
+    delete instance.__canvasOriginalRef;
+    if (instance?.type !== "ref" || typeof instance.ref !== "string" || instance.ref.includes(":")) return;
+    const target = nodes.get(instance.ref);
+    if (!target) return;
+    const supplied = instance.props ?? {};
+    const props = {};
+    for (const [name, declaration] of Object.entries(target.properties ?? {})) {
+      props[name] = Object.hasOwn(supplied, name)
+        ? structuredClone(supplied[name])
+        : structuredClone(Object.hasOwn(declaration, "default") ? declaration.default : null);
+    }
+    const descendants = { ...(instance.descendants ?? {}) };
+    const visit = (node, path = []) => {
+      for (const [property, binding] of Object.entries(node.bind ?? {})) {
+        if (typeof binding !== "string" || !binding.startsWith("$props.")) continue;
+        const name = binding.slice(7);
+        if (!Object.hasOwn(props, name) || path.length === 0) continue;
+        const key = path.join("/");
+        descendants[key] = { ...(descendants[key] ?? {}), [property]: structuredClone(props[name]) };
+      }
+      for (const child of node.children ?? []) visit(child, [...path, child.id]);
+    };
+    visit(target);
+    if (Object.keys(descendants).length > 0) instance.descendants = descendants;
+  });
+  return document;
+}
+
+function compileCanvasConditionsForRendering(document) {
+  const components = new Map();
+  const compiledInstanceCache = new Map();
+  walkCanvasNodes(document.children, (node) => {
+    if (typeof node?.id === "string") components.set(node.id, node);
+  });
+  const rootModes = Object.fromEntries(Object.entries(document.axes ?? {}).map(([name, axis]) => [
+    name,
+    axis?.modes?.[0]?.name,
+  ]));
+
+  const modesFor = (node, inherited) => ({ ...inherited, ...(isRecord(node?.modes) ? node.modes : {}) });
+  const defaultsFor = (declarations) => Object.fromEntries(Object.entries(declarations ?? {}).map(([name, declaration]) => [
+    name,
+    Object.hasOwn(declaration ?? {}, "default") ? structuredClone(declaration.default) : null,
+  ]));
+  const propsFor = (instance, target, outerProps, modes) => {
+    const supplied = { ...(isRecord(instance.props) ? instance.props : {}) };
+    for (const [name, binding] of Object.entries(instance.bind ?? {})) {
+      if (!Object.hasOwn(target.properties ?? {}, name)) continue;
+      supplied[name] = canvasBindingValue(binding, outerProps);
+    }
+    return Object.fromEntries(Object.entries(target.properties ?? {}).map(([name, declaration]) => [
+      name,
+      Object.hasOwn(supplied, name)
+        ? resolveCanvasConditionalValue(supplied[name], { modes, props: outerProps })
+        : Object.hasOwn(declaration ?? {}, "default") ? structuredClone(declaration.default) : null,
+    ]));
+  };
+  const originalRef = (instance) => instance.__canvasOriginalRef ?? instance.ref;
+  const targetFor = (instance, props) => {
+    const leader = components.get(originalRef(instance));
+    if (!leader) return null;
+    const selected = variantSelection(leader, props);
+    return selected ? components.get(selected.sourceId) : leader;
+  };
+  const assignOverride = (rootOverrides, descendants, path, property, value) => {
+    if (path.length === 0) {
+      rootOverrides[property] = structuredClone(value);
+      return;
+    }
+    const key = path.join("/");
+    descendants[key] = { ...(descendants[key] ?? {}), [property]: structuredClone(value) };
+  };
+  const collectTargetOverrides = (rootOverrides, descendants, node, context, path, resolving) => {
+    const modes = modesFor(node, context.modes);
+    const localContext = { modes, props: context.props };
+    for (const [property, raw] of Object.entries(node)) {
+      if (["id", "type", "name", "children", "properties", "props", "bind", "descendants", "modes"].includes(property)) continue;
+      if (!containsCanvasCascade(raw) && !containsCanvasVariable(raw, property)) continue;
+      assignOverride(rootOverrides, descendants, path, property, resolveCanvasConditionalValue(raw, localContext));
+    }
+    for (const [property, binding] of Object.entries(node.bind ?? {})) {
+      if (node.type === "ref" && Object.hasOwn(components.get(originalRef(node))?.properties ?? {}, property)) continue;
+      assignOverride(rootOverrides, descendants, path, property, canvasBindingValue(binding, context.props));
+    }
+    if (node.visible?.op) {
+      assignOverride(rootOverrides, descendants, path, "enabled", evaluateCanvasRenderCondition(node.visible, context.props));
+    }
+    if (node.type === "ref" && typeof node.ref === "string" && !node.ref.includes(":")) {
+      const leader = components.get(originalRef(node));
+      const nestedProps = leader ? propsFor(node, leader, context.props, modes) : {};
+      const nestedTarget = targetFor(node, nestedProps);
+      if (!nestedTarget || resolving.has(nestedTarget.id)) return;
+      if (nestedTarget.id !== node.ref) assignOverride(rootOverrides, descendants, path, "ref", nestedTarget.id);
+      collectTargetOverrides(
+        rootOverrides,
+        descendants,
+        nestedTarget,
+        { modes, props: nestedProps },
+        path,
+        new Set([...resolving, nestedTarget.id]),
+      );
+      for (const child of nestedTarget.children ?? []) {
+        collectTargetOverrides(
+          rootOverrides,
+          descendants,
+          child,
+          { modes, props: nestedProps },
+          [...path, child.id],
+          new Set([...resolving, nestedTarget.id]),
+        );
+      }
+      return;
+    }
+    for (const child of node.children ?? []) {
+      collectTargetOverrides(rootOverrides, descendants, child, localContext, [...path, child.id], resolving);
+    }
+  };
+  const compileInstance = (instance, context) => {
+    if (typeof instance.ref !== "string" || instance.ref.includes(":")) return;
+    const leader = components.get(originalRef(instance));
+    if (!leader) return;
+    const props = propsFor(instance, leader, context.props, context.modes);
+    const target = targetFor(instance, props);
+    if (!target) throw new Error(`Component ${leader.id} has an invalid variant target.`);
+    if (target.id !== instance.ref) {
+      instance.__canvasOriginalRef = originalRef(instance);
+      instance.ref = target.id;
+    }
+    const cacheKey = JSON.stringify([target.id, context.modes, props]);
+    let compiled = compiledInstanceCache.get(cacheKey);
+    if (!compiled) {
+      const rootOverrides = {};
+      const descendants = {};
+      collectTargetOverrides(rootOverrides, descendants, target, { modes: context.modes, props }, [], new Set([target.id]));
+      compiled = { rootOverrides, descendants };
+      compiledInstanceCache.set(cacheKey, compiled);
+    }
+    for (const [property, value] of Object.entries(compiled.rootOverrides)) {
+      if (!Object.hasOwn(instance, property)) instance[property] = structuredClone(value);
+    }
+    const authored = isRecord(instance.descendants) ? instance.descendants : {};
+    const descendants = structuredClone(compiled.descendants);
+    for (const [path, override] of Object.entries(authored)) {
+      const resolved = resolveCanvasConditionalValue(override, { modes: context.modes, props });
+      descendants[path] = { ...(descendants[path] ?? {}), ...resolved };
+    }
+    if (Object.keys(descendants).length > 0) instance.descendants = descendants;
+  };
+  const compileNodeInstances = (node, context) => {
+    const modes = modesFor(node, context.modes);
+    const props = isRecord(node.properties)
+      ? defaultsFor(node.properties)
+      : context.props;
+    const localContext = { modes, props };
+    if (node.type === "ref") compileInstance(node, localContext);
+    for (const child of node.children ?? []) compileNodeInstances(child, localContext);
+  };
+  const resolveNode = (node, context) => {
+    const modes = modesFor(node, context.modes);
+    const props = isRecord(node.properties)
+      ? defaultsFor(node.properties)
+      : context.props;
+    const localContext = { modes, props };
+    for (const [property, raw] of Object.entries(node)) {
+      if (["children", "properties", "props", "bind", "descendants", "modes"].includes(property)) continue;
+      if (containsCanvasCascade(raw)) node[property] = resolveCanvasConditionalValue(raw, localContext);
+    }
+    for (const [property, binding] of Object.entries(node.bind ?? {})) {
+      if (node.type === "ref" && Object.hasOwn(components.get(originalRef(node))?.properties ?? {}, property)) continue;
+      node[property] = canvasBindingValue(binding, props);
+    }
+    if (node.visible?.op) node.enabled = evaluateCanvasRenderCondition(node.visible, props);
+    for (const child of node.children ?? []) resolveNode(child, localContext);
+  };
+  for (const node of document.children ?? []) compileNodeInstances(node, { modes: rootModes, props: {} });
+  for (const node of document.children ?? []) resolveNode(node, { modes: rootModes, props: {} });
+}
+
+function containsCanvasCascade(value) {
+  if (isCanvasCascade(value)) return true;
+  if (Array.isArray(value)) return value.some(containsCanvasCascade);
+  if (!isRecord(value)) return false;
+  return Object.entries(value).some(([key, child]) => key !== "when" && containsCanvasCascade(child));
+}
+
+function containsCanvasVariable(value, property) {
+  if (typeof value === "string") {
+    return Boolean(isInterpolatedVariableReference(value, property) || isLegacyVariableReference(value, property));
+  }
+  if (Array.isArray(value)) return value.some((item) => containsCanvasVariable(item, property));
+  if (!isRecord(value)) return false;
+  return Object.entries(value).some(([key, child]) => containsCanvasVariable(child, key));
+}
+
+function resolveCanvasConditionalValue(value, context) {
+  if (isCanvasCascade(value)) {
+    let selected = value[0]?.value;
+    for (const entry of value) if (matchesCanvasWhen(entry.when, context)) selected = entry.value;
+    return resolveCanvasConditionalValue(selected, context);
+  }
+  if (Array.isArray(value)) return value.map((item) => resolveCanvasConditionalValue(item, context));
+  if (!isRecord(value)) return structuredClone(value);
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [
+    key,
+    key === "when" ? structuredClone(child) : resolveCanvasConditionalValue(child, context),
+  ]));
+}
+
+function isCanvasCascade(value) {
+  return Array.isArray(value) && value.length > 0 && value.every((entry) => (
+    isRecord(entry)
+    && Object.hasOwn(entry, "value")
+    && Object.keys(entry).every((key) => key === "value" || key === "when")
+  ));
+}
+
+function matchesCanvasWhen(when, context) {
+  if (!when) return true;
+  for (const [axis, expected] of Object.entries(when)) {
+    if (axis === "props") {
+      for (const [name, value] of Object.entries(expected ?? {})) {
+        if (!Object.is(context.props?.[name], value)) return false;
+      }
+    } else if (context.modes?.[axis] !== expected) return false;
+  }
+  return true;
+}
+
+function canvasBindingValue(binding, props) {
+  if (typeof binding !== "string" || !binding.startsWith("$props.")) {
+    throw new Error(`Invalid component binding ${binding}.`);
+  }
+  const name = binding.slice(7);
+  if (!Object.hasOwn(props ?? {}, name)) throw new Error(`Component binding ${binding} is unavailable.`);
+  return structuredClone(props[name]);
+}
+
+function evaluateCanvasRenderCondition(condition, props) {
+  const value = () => props?.[condition.arg?.prop];
+  switch (condition.op) {
+    case "eq": return Object.is(value(), condition.value);
+    case "neq": return !Object.is(value(), condition.value);
+    case "notNull": return value() !== null && value() !== undefined;
+    case "isNull": return value() === null || value() === undefined;
+    case "in": return Array.isArray(condition.value) && condition.value.some((item) => Object.is(item, value()));
+    case "gt": return value() > condition.value;
+    case "lt": return value() < condition.value;
+    case "and": return condition.args.every((item) => evaluateCanvasRenderCondition(item, props));
+    case "or": return condition.args.some((item) => evaluateCanvasRenderCondition(item, props));
+    case "not": return !evaluateCanvasRenderCondition(condition.arg, props);
+    default: throw new Error(`Unknown condition operator ${condition.op}.`);
+  }
+}
+
+function walkCanvasNodes(children, visit) {
+  for (const node of children ?? []) {
+    visit(node);
+    walkCanvasNodes(node?.children, visit);
+  }
+}
+
+function compileDescendantIcons(nodes, issues, iconRequests) {
   const byId = new Map();
   const visit = (node) => {
     if (typeof node?.id === "string") byId.set(node.id, node);
@@ -196,6 +556,10 @@ function compileDescendantIcons(nodes, issues) {
           icon: override.icon ?? source.icon,
           weight: override.weight ?? source.weight,
         };
+        if (iconRequests) {
+          iconRequests.push(effective);
+          continue;
+        }
         const definition = pencilIconDefinition(effective.library, effective.icon, effective.weight);
         if (definition) {
           override.__canvasIcon = definition;
@@ -367,64 +731,6 @@ function compileShader(fill, assets, issues, nodeId) {
   }
 }
 
-function prepareImportedComponents(source, assets, issues, containerPath, libraryTrail) {
-  const components = [];
-  const knownIds = collectNodeIds(source?.children);
-  const origins = new Set();
-  for (const [alias, reference] of Object.entries(source?.imports ?? {})) {
-    if (typeof alias !== "string" || alias.length === 0) {
-      issues.push(libraryIssue(null, "A Pencil library import has an empty alias."));
-      continue;
-    }
-    let path;
-    try {
-      path = resolvePencilResourcePath(containerPath, reference);
-    } catch (error) {
-      issues.push(libraryIssue(null, error?.message ?? String(error)));
-      continue;
-    }
-    if (libraryTrail.has(path)) {
-      issues.push(libraryIssue(null, `Pencil library import cycle reaches ${path}.`));
-      continue;
-    }
-    const asset = pencilResourceAsset(assets, path);
-    if (!asset) {
-      issues.push(libraryIssue(null, `Pencil library ${alias} resource ${path} is unavailable.`));
-      continue;
-    }
-    let library;
-    try {
-      library = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(asset.bytes));
-      if (!library || typeof library !== "object" || !Array.isArray(library.children)) throw new Error("invalid document");
-    } catch {
-      issues.push(libraryIssue(null, `Pencil library ${alias} at ${path} is not a valid UTF-8 .pen document.`));
-      continue;
-    }
-    const prepared = prepareOpenPencilRenderDocument(library, {
-      assets,
-      containerPath: path,
-      libraryTrail: new Set([...libraryTrail, path]),
-    });
-    issues.push(...prepared.issues);
-    for (const component of prepared.document.children.filter((node) => node?.reusable === true)) {
-      const origin = component.__canvasImportedOrigin ?? path;
-      if (origins.has(`${origin}\0${component.id}`)) continue;
-      const componentIds = collectNodeIds([component]);
-      const collision = [...componentIds].find((id) => knownIds.has(id));
-      if (collision) {
-        issues.push(libraryIssue(collision, `Imported Pencil component ${component.id} conflicts with existing node id ${collision}.`));
-        continue;
-      }
-      for (const id of componentIds) knownIds.add(id);
-      component.__canvasImported = true;
-      component.__canvasImportedOrigin = origin;
-      origins.add(`${origin}\0${component.id}`);
-      components.push(component);
-    }
-  }
-  return components;
-}
-
 function canonicalizeResourceReference(object, containerPath) {
   if ((object.type === "image" || object.type === "shader") && typeof object.url === "string") {
     object.url = resolvePencilResourcePath(containerPath, object.url);
@@ -432,14 +738,6 @@ function canonicalizeResourceReference(object, containerPath) {
   if (object.type === "script" && typeof object.scriptUri === "string") {
     object.scriptUri = resolvePencilResourcePath(containerPath, object.scriptUri);
   }
-}
-
-function collectNodeIds(nodes, output = new Set()) {
-  for (const node of nodes ?? []) {
-    if (typeof node?.id === "string") output.add(node.id);
-    collectNodeIds(node?.children, output);
-  }
-  return output;
 }
 
 function compileScript(node, assets, issues, nodeId, prepareChild) {
@@ -510,6 +808,12 @@ function normalizePencilNode(node, issues, nodeId) {
   if (node.textAlign === "justify") node.textAlign = "justified";
   if (node.textAlignVertical === "middle") node.textAlignVertical = "center";
 
+  if (isRecord(node.stroke) && (Object.hasOwn(node.stroke, "fill") || Object.hasOwn(node.stroke, "fills"))) {
+    // Lower Canvas stroke fields at the owned renderer boundary, without
+    // interpreting a stroke descriptor as if it were itself a fill paint.
+    node.stroke.thickness = node.stroke.width ?? node.stroke.thickness ?? 1;
+    if (node.stroke.dash !== undefined || node.stroke.dashPattern !== undefined) node.stroke.dashPattern = normalizeStrokeDash(node.stroke.dash ?? node.stroke.dashPattern);
+  }
   if (node.stroke !== undefined && !isOpenPencilStroke(node.stroke)) {
     const fills = Array.isArray(node.stroke) ? node.stroke : [node.stroke];
     for (const fill of fills) {
@@ -546,7 +850,11 @@ function isOpenPencilStroke(value) {
     && Object.hasOwn(value, "thickness");
 }
 
-function compileIcon(node, issues, nodeId) {
+function compileIcon(node, issues, nodeId, iconRequests) {
+  if (iconRequests) {
+    iconRequests.push({ library: node.library, icon: node.icon, weight: node.weight });
+    return;
+  }
   const definition = pencilIconDefinition(node.library, node.icon, node.weight);
   if (!definition) {
     issues.push(iconIssue(
@@ -578,8 +886,18 @@ function selectVariableValue(value, theme) {
   return { ok: false, reason: "Variable has no values." };
 }
 
-function isVariableReference(value, property) {
-  return typeof value === "string" && value.startsWith("$") && VARIABLE_PROPERTIES.has(property);
+const VARIABLE_INTERPOLATION_PATTERN = /\$\{([A-Za-z][\w-]*)\}/g;
+
+function isInterpolatedVariableReference(value, property) {
+  return typeof value === "string"
+    && VARIABLE_PROPERTIES.has(property)
+    && value.match(VARIABLE_INTERPOLATION_PATTERN);
+}
+
+function isLegacyVariableReference(value, property) {
+  return typeof value === "string"
+    && /^\$[A-Za-z][\w-]*$/.test(value)
+    && VARIABLE_PROPERTIES.has(property);
 }
 
 function isKnownVariableReference(value, variables) {
@@ -592,6 +910,7 @@ function validPropertyValue(property, value) {
     return typeof value === "number" && Number.isFinite(value);
   }
   if (BOOLEAN_PROPERTIES.has(property)) return typeof value === "boolean";
+  if (NUMBER_OR_STRING_PROPERTIES.has(property)) return typeof value === "string" || typeof value === "number" && Number.isFinite(value);
   if (STRING_PROPERTIES.has(property)) return typeof value === "string";
   if (NUMERIC_ARRAY_PROPERTIES.has(property)) {
     return typeof value === "number" && Number.isFinite(value)
@@ -607,6 +926,7 @@ function safeFallback(property, original) {
     return 0;
   }
   if (BOOLEAN_PROPERTIES.has(property)) return property === "enabled";
+  if (NUMBER_OR_STRING_PROPERTIES.has(property)) return 400;
   if (STRING_PROPERTIES.has(property)) return property === "color" ? "#00000000" : "";
   if (NUMERIC_ARRAY_PROPERTIES.has(property)) return 0;
   if (property === "fill" || property === "stroke") return null;
@@ -650,14 +970,6 @@ function meshIssue(nodeId, message) {
     nodeId,
     kind: "mesh-gradient",
     message: `${message} The original mesh gradient fill is preserved in the Canvas document.`,
-  };
-}
-
-function libraryIssue(nodeId, message) {
-  return {
-    nodeId,
-    kind: "library",
-    message: `${message} The original library import is preserved in the Canvas document.`,
   };
 }
 

@@ -1,4 +1,4 @@
-import { fontManager } from "../vendor/open-pencil/engine.mjs";
+import { fontManager } from "../vendor/open-pencil/engine.source.mjs";
 
 const DATABASE_NAME = "penkra-canvas-fonts";
 const STORE_NAME = "faces";
@@ -44,7 +44,6 @@ export function configureCanvasFonts(runtime, options = {}) {
       throw error;
     }
   });
-  fontManager.preloadWebFontFamilies();
 }
 
 export function createDownloadedFontCache(indexedDB) {
