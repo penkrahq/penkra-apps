@@ -1,0 +1,286 @@
+{
+  "id": "com.penkra.mail",
+  "slug": "mail",
+  "name": "Mail",
+  "summary": "Connect your own mailboxes and let people and agents read, search, and send mail over IMAP/SMTP.",
+  "version": "0.1.0",
+  "compatibility": { "penkra": ">=0.11.11" },
+  "icons": [
+    { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "entrypoints": { "tab": "app.html", "controller": "operations.js" },
+  "operations": [
+    {
+      "key": "accounts.list",
+      "summary": "List the mailboxes configured in Mail, with host settings and whether a password is stored. Never returns passwords.",
+      "instructionsPath": "operations/accounts.list.md",
+      "input": { "type": "object", "properties": {}, "additionalProperties": false },
+      "output": { "type": "object" },
+      "examples": [{ "name": "List configured mailboxes", "input": {} }],
+      "handler": "accounts.list"
+    },
+    {
+      "key": "accounts.add",
+      "summary": "Add or replace one mailbox by email address and store its password in the host vault; provide IMAP and SMTP hosts. Prefer the Mail tab for this; use only when the user gave the credentials.",
+      "instructionsPath": "operations/accounts.add.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "email": { "type": "string", "minLength": 3 },
+          "password": { "type": "string", "minLength": 1 },
+          "imap": {
+            "type": "object",
+            "properties": {
+              "host": { "type": "string", "minLength": 1 },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+              "secure": { "type": "boolean" }
+            },
+            "required": ["host", "port"],
+            "additionalProperties": false
+          },
+          "smtp": {
+            "type": "object",
+            "properties": {
+              "host": { "type": "string", "minLength": 1 },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+              "secure": { "type": "boolean" }
+            },
+            "required": ["host", "port"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["email", "password", "imap", "smtp"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [
+        {
+          "name": "Add a mailbox on an IMAP server",
+          "input": {
+            "email": "owner@example.com",
+            "password": "app-password",
+            "imap": { "host": "mail.example.com", "port": 993, "secure": true },
+            "smtp": { "host": "mail.example.com", "port": 465, "secure": true }
+          }
+        }
+      ],
+      "handler": "accounts.add"
+    },
+    {
+      "key": "accounts.remove",
+      "summary": "Remove one configured mailbox and delete its stored password. Requires the account id from accounts.list.",
+      "instructionsPath": "operations/accounts.remove.md",
+      "input": {
+        "type": "object",
+        "properties": { "id": { "type": "string", "minLength": 1 } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Remove a mailbox", "input": { "id": "owner-example-com" } }],
+      "handler": "accounts.remove"
+    },
+    {
+      "key": "accounts.test",
+      "summary": "Open a live IMAP and SMTP connection for one mailbox and report whether each succeeded; use to check settings before relying on an account.",
+      "instructionsPath": "operations/accounts.test.md",
+      "input": {
+        "type": "object",
+        "properties": { "account": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Test the only configured mailbox", "input": {} }],
+      "handler": "accounts.test"
+    },
+    {
+      "key": "folders.list",
+      "summary": "List the folders (mailboxes) of one account over IMAP.",
+      "instructionsPath": "operations/folders.list.md",
+      "input": {
+        "type": "object",
+        "properties": { "account": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "List folders", "input": {} }],
+      "handler": "folders.list"
+    },
+    {
+      "key": "messages.search",
+      "summary": "Search one folder and return newest-first summaries. Filter by unread, read, flagged, from, to, subject, body, since, or before; results default to 25.",
+      "instructionsPath": "operations/messages.search.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "folder": { "type": "string" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "unread": { "type": "boolean" },
+          "read": { "type": "boolean" },
+          "flagged": { "type": "boolean" },
+          "from": { "type": "string" },
+          "to": { "type": "string" },
+          "subject": { "type": "string" },
+          "body": { "type": "string" },
+          "since": { "type": "string" },
+          "before": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [
+        { "name": "Unread mail from the inbox", "input": { "unread": true, "limit": 10 } },
+        { "name": "Search a sender", "input": { "from": "head@example.com", "since": "2026-10-01" } }
+      ],
+      "handler": "messages.search"
+    },
+    {
+      "key": "messages.read",
+      "summary": "Read one message by uid from a folder; returns text and attachment metadata. Get the uid from messages.search.",
+      "instructionsPath": "operations/messages.read.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "folder": { "type": "string" },
+          "uid": { "type": "integer", "minimum": 1 }
+        },
+        "required": ["uid"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Read a message", "input": { "uid": 42 } }],
+      "handler": "messages.read"
+    },
+    {
+      "key": "messages.send",
+      "summary": "Send a new email from one account. Consequential: it leaves the user's mailbox as them. Write the body; there is no draft step here.",
+      "instructionsPath": "operations/messages.send.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "to": {},
+          "cc": {},
+          "bcc": {},
+          "subject": { "type": "string" },
+          "text": { "type": "string" },
+          "html": { "type": "string" }
+        },
+        "required": ["to"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [
+        {
+          "name": "Send a short note",
+          "input": { "to": "head@example.com", "subject": "Fees today", "text": "All parents were messaged." }
+        }
+      ],
+      "handler": "messages.send"
+    },
+    {
+      "key": "messages.reply",
+      "summary": "Reply in-thread to one message by uid, preserving In-Reply-To and References; defaults the recipient and subject from the original.",
+      "instructionsPath": "operations/messages.reply.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "folder": { "type": "string" },
+          "uid": { "type": "integer", "minimum": 1 },
+          "to": {},
+          "subject": { "type": "string" },
+          "text": { "type": "string" },
+          "html": { "type": "string" }
+        },
+        "required": ["uid"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Reply to a message", "input": { "uid": 42, "text": "Thanks, noted." } }],
+      "handler": "messages.reply"
+    },
+    {
+      "key": "messages.forward",
+      "summary": "Forward one message by uid to new recipients, prefixing the original text.",
+      "instructionsPath": "operations/messages.forward.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "folder": { "type": "string" },
+          "uid": { "type": "integer", "minimum": 1 },
+          "to": {},
+          "subject": { "type": "string" },
+          "text": { "type": "string" }
+        },
+        "required": ["uid", "to"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Forward a message", "input": { "uid": 42, "to": "accountant@example.com" } }],
+      "handler": "messages.forward"
+    },
+    {
+      "key": "messages.move",
+      "summary": "Move one message by uid from a folder to another folder.",
+      "instructionsPath": "operations/messages.move.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "folder": { "type": "string" },
+          "uid": { "type": "integer", "minimum": 1 },
+          "to": { "type": "string", "minLength": 1 }
+        },
+        "required": ["uid", "to"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Archive a message", "input": { "uid": 42, "to": "Archive" } }],
+      "handler": "messages.move"
+    },
+    {
+      "key": "messages.mark",
+      "summary": "Set the read (seen) and/or flagged state of one message by uid.",
+      "instructionsPath": "operations/messages.mark.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "folder": { "type": "string" },
+          "uid": { "type": "integer", "minimum": 1 },
+          "seen": { "type": "boolean" },
+          "flagged": { "type": "boolean" }
+        },
+        "required": ["uid"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Mark read", "input": { "uid": 42, "seen": true } }],
+      "handler": "messages.mark"
+    },
+    {
+      "key": "messages.delete",
+      "summary": "Delete one message by uid: moves it to Trash by default, or deletes permanently with permanent true. Consequential and irreversible when permanent.",
+      "instructionsPath": "operations/messages.delete.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "folder": { "type": "string" },
+          "uid": { "type": "integer", "minimum": 1 },
+          "permanent": { "type": "boolean" }
+        },
+        "required": ["uid"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Move a message to Trash", "input": { "uid": 42 } }],
+      "handler": "messages.delete"
+    }
+  ],
+  "contributions": {}
+}

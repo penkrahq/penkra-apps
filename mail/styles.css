@@ -1,0 +1,215 @@
+:root {
+  color-scheme: light dark;
+  --bg: var(--penkra-color-background, light-dark(#f7f7f7, #151515));
+  --panel: var(--penkra-color-panel, light-dark(#ffffff, #1b1b1b));
+  --surface: var(--penkra-color-surface, light-dark(#f1f1f1, #222222));
+  --control: var(--penkra-color-control, light-dark(#e9e9e9, #292929));
+  --text: var(--penkra-color-text-primary, light-dark(#171717, #f5f5f5));
+  --secondary: var(--penkra-color-text-secondary, light-dark(#666666, #aaaaaa));
+  --border: var(--penkra-color-border, light-dark(#dedede, #333333));
+  --accent: var(--penkra-color-accent, #4d7cff);
+  --danger: light-dark(#c0392b, #ff6b5e);
+  --radius: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 -apple-system, system-ui, sans-serif;
+}
+
+#app {
+  height: 100%;
+}
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.app-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex: none;
+}
+
+.app-bar .title {
+  font-weight: 600;
+}
+
+.app-bar .spacer {
+  flex: 1;
+}
+
+.content {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--control);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+button.ghost {
+  background: transparent;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+input,
+select {
+  font: inherit;
+  color: inherit;
+  background: var(--control);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  width: 100%;
+}
+
+label {
+  display: block;
+  font-size: 12px;
+  color: var(--secondary);
+  margin-bottom: 4px;
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.card h3 {
+  margin: 0 0 2px;
+  font-size: 14px;
+}
+
+.muted {
+  color: var(--secondary);
+}
+
+.accounts {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 8px;
+}
+
+.account .meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.account .meta .email {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account .meta .servers {
+  font-size: 12px;
+  color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 12px;
+}
+
+.grid .full {
+  grid-column: 1 / -1;
+}
+
+.row-end {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.status {
+  font-size: 12px;
+  min-height: 16px;
+  margin-top: 8px;
+}
+
+.status.ok {
+  color: var(--accent);
+}
+
+.status.err {
+  color: var(--danger);
+}
+
+.empty {
+  color: var(--secondary);
+  text-align: center;
+  padding: 32px 12px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.check input {
+  width: auto;
+}
