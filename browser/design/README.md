@@ -1,6 +1,7 @@
 # Design
 
-The Canvas document named `Browser - App` is the authoritative design artifact for the Browser App.
+The approved Browser design lives in Penkra Canvas and is the authoritative design source.
+Files retained in this directory are historical references only.
 
-It contains Browser-specific foundations, components, states, flows, and host-integration
-previews. Host chrome shown in a design is integration context, not App-owned UI.
+Browser-specific foundations, components, states, flows, and host-integration previews belong in
+Canvas. The approved Penkra host design in Canvas remains authoritative for platform chrome.

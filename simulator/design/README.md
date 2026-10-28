@@ -1,8 +1,8 @@
 # Simulator design brief
 
-The Canvas document named `Simulator - App` is the authoritative UI/UX design artifact for the
-Simulator App. It follows Penkra’s public `simulator-session` contract and contains no project
-picker.
+The approved Simulator design in Penkra Canvas is the authoritative UI/UX source. Files retained
+in this directory are historical references only. The design follows Penkra’s public
+`simulator-session` contract and contains no project picker.
 
 ## Intent
 

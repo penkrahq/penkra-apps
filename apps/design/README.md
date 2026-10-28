@@ -1,9 +1,11 @@
 # Design
 
-The Canvas document named `Apps - App` is the authoritative design artifact for the Apps App.
+The approved Apps design lives in Penkra Canvas and is the authoritative design source.
+Files retained in this directory are historical references only.
 
-This directory documents Apps-specific product coverage. Host previews of the public App Bar are
-integration references, not a second platform primitive or design authority.
+The approved Penkra host design in Canvas owns the standard App Bar primitive. App-owned Canvas
+frames define the Apps-specific configuration and content states; host previews are integration
+references, not a second platform primitive.
 
 Current app-owned states:
 

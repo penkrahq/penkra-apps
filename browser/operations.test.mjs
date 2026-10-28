@@ -1,95 +1,85 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "node:test";
 
-globalThis.penkra = { operations: { handle() {} } };
-const { deliver, deliverToExistingTab } = await import("./operations.js");
-
-test("targets an existing tab point-to-point", async () => {
-  const calls = [];
-  const result = await deliver(
-    { url: "https://penkra.com" },
-    {
-      tab: {
-        invoke: async (input) => {
-          calls.push(input);
-          return { ok: true };
-        },
-      },
-      tabs: { open: async () => assert.fail("must not open") },
+let openHandler;
+globalThis.penkra = {
+  operations: {
+    handle(key, handler) {
+      assert.equal(key, "tab.open");
+      openHandler = handler;
     },
-    "pages.navigate",
-  );
-  assert.deepEqual(calls, [
-    { operation: "pages.navigate", input: { url: "https://penkra.com" } },
-  ]);
-  assert.deepEqual(result, { ok: true });
-});
+  },
+};
+await import("./operations.js");
+delete globalThis.penkra;
 
-test("opens a Browser tab for untargeted URLs", async () => {
-  const opens = [];
-  const invokes = [];
-  const result = await deliver(
-    { url: "https://penkra.com" },
-    {
-      tabs: {
-        open: async (input) => {
-          opens.push(input);
-          return {
-            id: "tab_1",
-            invoke: async (request) => {
-              invokes.push(request);
-              return {
-                activePageId: "page_1",
-                pages: [{ id: "page_1", url: "https://penkra.com", title: "Penkra", status: "live" }],
-              };
-            },
-          };
-        },
+test("opening two URLs without an explicit tab keeps the first tab's location", async () => {
+  const tabs = [];
+  const context = {
+    tabs: {
+      async open() {
+        const tab = {
+          id: `tab-${tabs.length + 1}`,
+          async navigate(input) {
+            this.location = input.state.url;
+          },
+        };
+        tabs.push(tab);
+        return tab;
       },
     },
-    "pages.open",
-  );
-  assert.deepEqual(opens, [
-    { route: "/", state: { url: "https://penkra.com" } },
-  ]);
-  assert.deepEqual(invokes, [{ operation: "pages.state", input: {} }]);
-  assert.deepEqual(result, {
-    tabId: "tab_1",
-    activePageId: "page_1",
-    pages: [{ id: "page_1", url: "https://penkra.com", title: "Penkra", status: "live" }],
+  };
+  assert.deepEqual(await openHandler({ url: "https://example.com/first" }, context), {
+    tabId: "tab-1",
   });
+  assert.deepEqual(await openHandler({ url: "https://example.com/second" }, context), {
+    tabId: "tab-2",
+  });
+  assert.equal(tabs.length, 2);
+  assert.equal(tabs[0].location, "https://example.com/first");
+  assert.equal(tabs[1].location, "https://example.com/second");
 });
 
-test("includes the owning tab ID when opening a page in a targeted tab", async () => {
-  const result = await deliver(
-    { url: "https://penkra.com" },
+test("opening with an explicit tab navigates it without creating another", async () => {
+  let location;
+  const result = await openHandler(
+    { url: "https://example.com/target" },
     {
       tab: {
-        id: "tab_1",
-        invoke: async () => ({
-          activePageId: "page_1",
-          pages: [{ id: "page_1", url: "https://penkra.com", title: "Penkra", status: "live" }],
-        }),
+        id: "retained",
+        async navigate(input) {
+          location = input.state.url;
+        },
+      },
+      tabs: {
+        open() {
+          assert.fail("An explicit target must not create a replacement");
+        },
       },
     },
-    "pages.open",
   );
-  assert.equal(result.tabId, "tab_1");
-  assert.equal(result.activePageId, "page_1");
+  assert.deepEqual(result, { tabId: "retained" });
+  assert.equal(location, "https://example.com/target");
 });
 
-test("requires the owning Browser tab when closing a page", async () => {
+test("a closed explicit target propagates TAB_NOT_FOUND without opening a replacement", async () => {
   await assert.rejects(
-    deliverToExistingTab({ pageId: "page-1" }, { tabs: {} }, "pages.close"),
-    /requires an exact Browser tabId/,
+    openHandler(
+      { url: "https://example.com" },
+      {
+        tab: {
+          id: "closed",
+          async navigate() {
+            throw Object.assign(new Error("Closed tab"), { code: "TAB_NOT_FOUND" });
+          },
+        },
+        tabs: {
+          open() {
+            assert.fail("A closed target must not create a replacement");
+          },
+        },
+      },
+    ),
+    { code: "TAB_NOT_FOUND" },
   );
-  const calls = [];
-  await deliverToExistingTab(
-    { pageId: "page-1" },
-    { tab: { invoke: async (input) => calls.push(input) } },
-    "pages.close",
-  );
-  assert.deepEqual(calls, [
-    { operation: "pages.close", input: { pageId: "page-1" } },
-  ]);
 });

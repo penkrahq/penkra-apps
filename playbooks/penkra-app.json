@@ -38,11 +38,148 @@
       "examples": [{ "name": "Read a Playbook by path", "input": { "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001" } }]
     },
     {
+      "key": "create", "handler": "create", "instructionsPath": "operations/create.md",
+      "summary": "Create a private draft Playbook with Markdown, ordered models, and supporting files.",
+      "input": { "type": "object", "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "description": { "type": "string", "maxLength": 1024, "default": "" },
+        "body": { "type": "string", "maxLength": 1500000 },
+        "tags": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 }, "default": [] },
+        "apps": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 255 }, "default": [] },
+        "models": { "type": "array", "description": "Ordered portable fallback preferences copied from penkra models list --availability possible. Never include Connection IDs. Omit when no preference was requested.", "maxItems": 20, "items": { "type": "object", "properties": { "provider": { "type": "string", "description": "Exact Penkra provider key from the possible-model catalog.", "minLength": 1, "maxLength": 100 }, "model": { "type": "string", "description": "Exact model ID from the possible-model catalog.", "minLength": 1, "maxLength": 200 }, "options": { "type": "object", "description": "Only option keys and values declared for this catalog entry.", "additionalProperties": true } }, "required": ["provider", "model"], "additionalProperties": false }, "default": [] },
+        "files": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 512 }, "mimeType": { "type": "string", "minLength": 1, "maxLength": 255, "default": "text/plain" }, "encoding": { "enum": ["utf-8", "base64"], "default": "utf-8" }, "content": { "type": "string", "maxLength": 1500000 } }, "required": ["path", "content"], "additionalProperties": false }, "default": [] },
+        "visibility": { "enum": ["private", "public"], "default": "private" }
+      }, "required": ["title", "body"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Create a private draft", "input": { "title": "Weekly review", "body": "# Instructions\n\nReview the week's work and identify next actions." } }]
+    },
+    {
+      "key": "update", "handler": "update", "instructionsPath": "operations/update.md",
+      "summary": "Update the content of an editable Playbook and create a new retained snapshot.",
+      "input": { "type": "object", "minProperties": 2, "properties": {
+        "playbook": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "description": { "type": "string", "maxLength": 1024 },
+        "body": { "type": "string", "maxLength": 1500000 },
+        "tags": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+        "apps": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 255 } },
+        "models": { "type": "array", "description": "Complete ordered portable replacement copied from penkra models list --availability possible. Never include Connection IDs.", "maxItems": 20, "items": { "type": "object", "properties": { "provider": { "type": "string", "description": "Exact Penkra provider key from the possible-model catalog.", "minLength": 1, "maxLength": 100 }, "model": { "type": "string", "description": "Exact model ID from the possible-model catalog.", "minLength": 1, "maxLength": 200 }, "options": { "type": "object", "description": "Only option keys and values declared for this catalog entry.", "additionalProperties": true } }, "required": ["provider", "model"], "additionalProperties": false } },
+        "files": { "type": "array", "maxItems": 100, "items": { "type": "object", "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 512 }, "mimeType": { "type": "string", "minLength": 1, "maxLength": 255 }, "encoding": { "enum": ["utf-8", "base64"] }, "content": { "type": "string", "maxLength": 1500000 } }, "required": ["path", "content"], "additionalProperties": false } }
+      }, "required": ["playbook"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Replace a Playbook's Markdown", "input": { "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001", "body": "# Instructions\n\nFollow the updated procedure." } }]
+    },
+    {
+      "key": "set-publication", "handler": "set-publication", "instructionsPath": "operations/set-publication.md",
+      "summary": "Publish an editable Playbook or return it to draft status.",
+      "input": { "type": "object", "properties": { "playbook": { "type": "string", "minLength": 1 }, "lifecycle": { "enum": ["draft", "published"] } }, "required": ["playbook", "lifecycle"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Publish a Playbook", "input": { "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001", "lifecycle": "published" } }]
+    },
+    {
+      "key": "set-visibility", "handler": "set-visibility", "instructionsPath": "operations/set-visibility.md",
+      "summary": "Make an editable Playbook public or private.",
+      "input": { "type": "object", "properties": { "playbook": { "type": "string", "minLength": 1 }, "visibility": { "enum": ["private", "public"] } }, "required": ["playbook", "visibility"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Make a Playbook public", "input": { "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001", "visibility": "public" } }]
+    },
+    {
+      "key": "delete", "handler": "delete", "instructionsPath": "operations/delete.md",
+      "summary": "Delete an owned Playbook while preserving existing Run snapshots.",
+      "input": { "type": "object", "properties": { "playbook": { "type": "string", "minLength": 1 } }, "required": ["playbook"], "additionalProperties": false },
+      "output": { "type": "object", "properties": { "id": { "type": "string" }, "deleted": { "const": true } }, "required": ["id", "deleted"], "additionalProperties": false },
+      "examples": [{ "name": "Delete an owned Playbook", "input": { "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001" } }]
+    },
+    {
+      "key": "access.list", "handler": "access.list", "instructionsPath": "operations/access.list.md",
+      "summary": "List the people invited to an editable Playbook.",
+      "input": { "type": "object", "properties": { "playbook": { "type": "string", "minLength": 1 } }, "required": ["playbook"], "additionalProperties": false },
+      "output": { "type": "object", "properties": { "items": { "type": "array", "items": { "type": "object", "additionalProperties": true } } }, "required": ["items"], "additionalProperties": false },
+      "examples": [{ "name": "List Playbook collaborators", "input": { "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001" } }]
+    },
+    {
+      "key": "access.grant", "handler": "access.grant", "instructionsPath": "operations/access.grant.md",
+      "summary": "Invite a viewer or editor to a Playbook by Penkra Account email.",
+      "input": { "type": "object", "properties": { "playbook": { "type": "string", "minLength": 1 }, "email": { "type": "string", "format": "email", "maxLength": 320 }, "role": { "enum": ["viewer", "editor"] } }, "required": ["playbook", "email", "role"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Invite a Playbook editor", "input": { "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001", "email": "editor@example.com", "role": "editor" } }]
+    },
+    {
+      "key": "access.revoke", "handler": "access.revoke", "instructionsPath": "operations/access.revoke.md",
+      "summary": "Remove one Playbook invitation or collaborator grant.",
+      "input": { "type": "object", "properties": { "playbook": { "type": "string", "minLength": 1 }, "grant": { "type": "string", "format": "uuid" } }, "required": ["playbook", "grant"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Remove Playbook access", "input": { "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001", "grant": "00000000-0000-4000-8000-000000000004" } }]
+    },
+    {
       "key": "collections.get", "handler": "collections.get", "instructionsPath": "operations/collections.get.md",
       "summary": "Read one accessible collection and its ordered Playbooks.",
       "input": { "type": "object", "properties": { "collection": { "type": "string", "minLength": 1 } }, "required": ["collection"], "additionalProperties": false },
       "output": { "type": "object", "additionalProperties": true },
       "examples": [{ "name": "Read a collection by path", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002" } }]
+    },
+    {
+      "key": "collections.create", "handler": "collections.create", "instructionsPath": "operations/collections.create.md",
+      "summary": "Create an empty private or public Playbook collection.",
+      "input": { "type": "object", "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 255 }, "description": { "type": "string", "maxLength": 1024, "default": "" }, "visibility": { "enum": ["private", "public"], "default": "private" } }, "required": ["title"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Create a private collection", "input": { "title": "Sales starters", "visibility": "private" } }]
+    },
+    {
+      "key": "collections.update", "handler": "collections.update", "instructionsPath": "operations/collections.update.md",
+      "summary": "Update an editable collection's title, description, or visibility.",
+      "input": { "type": "object", "minProperties": 2, "properties": { "collection": { "type": "string", "minLength": 1 }, "title": { "type": "string", "minLength": 1, "maxLength": 255 }, "description": { "type": "string", "maxLength": 1024 }, "visibility": { "enum": ["private", "public"] } }, "required": ["collection"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Rename a collection", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002", "title": "Sales playbooks" } }]
+    },
+    {
+      "key": "collections.delete", "handler": "collections.delete", "instructionsPath": "operations/collections.delete.md",
+      "summary": "Delete an owned collection without deleting its Playbooks.",
+      "input": { "type": "object", "properties": { "collection": { "type": "string", "minLength": 1 } }, "required": ["collection"], "additionalProperties": false },
+      "output": { "type": "object", "properties": { "id": { "type": "string" }, "deleted": { "const": true } }, "required": ["id", "deleted"], "additionalProperties": false },
+      "examples": [{ "name": "Delete a collection", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002" } }]
+    },
+    {
+      "key": "collections.add", "handler": "collections.add", "instructionsPath": "operations/collections.add.md",
+      "summary": "Add an accessible Playbook to an editable collection.",
+      "input": { "type": "object", "properties": { "collection": { "type": "string", "minLength": 1 }, "playbook": { "type": "string", "minLength": 1 }, "position": { "type": "integer", "minimum": 0 } }, "required": ["collection", "playbook"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Add a Playbook at the end", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002", "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001" } }]
+    },
+    {
+      "key": "collections.remove", "handler": "collections.remove", "instructionsPath": "operations/collections.remove.md",
+      "summary": "Remove a Playbook from an editable collection without deleting it.",
+      "input": { "type": "object", "properties": { "collection": { "type": "string", "minLength": 1 }, "playbook": { "type": "string", "minLength": 1 } }, "required": ["collection", "playbook"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Remove a Playbook", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002", "playbook": "playbooks://playbook/00000000-0000-4000-8000-000000000001" } }]
+    },
+    {
+      "key": "collections.reorder", "handler": "collections.reorder", "instructionsPath": "operations/collections.reorder.md",
+      "summary": "Set the complete order of Playbooks already in an editable collection.",
+      "input": { "type": "object", "properties": { "collection": { "type": "string", "minLength": 1 }, "playbooks": { "type": "array", "maxItems": 500, "items": { "type": "string", "minLength": 1 } } }, "required": ["collection", "playbooks"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Set the complete collection order", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002", "playbooks": ["playbooks://playbook/00000000-0000-4000-8000-000000000001"] } }]
+    },
+    {
+      "key": "collections.access.list", "handler": "collections.access.list", "instructionsPath": "operations/collections.access.list.md",
+      "summary": "List the people invited to an editable collection.",
+      "input": { "type": "object", "properties": { "collection": { "type": "string", "minLength": 1 } }, "required": ["collection"], "additionalProperties": false },
+      "output": { "type": "object", "properties": { "items": { "type": "array", "items": { "type": "object", "additionalProperties": true } } }, "required": ["items"], "additionalProperties": false },
+      "examples": [{ "name": "List collection collaborators", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002" } }]
+    },
+    {
+      "key": "collections.access.grant", "handler": "collections.access.grant", "instructionsPath": "operations/collections.access.grant.md",
+      "summary": "Invite a viewer or editor to a collection and its private Playbooks.",
+      "input": { "type": "object", "properties": { "collection": { "type": "string", "minLength": 1 }, "email": { "type": "string", "format": "email", "maxLength": 320 }, "role": { "enum": ["viewer", "editor"] } }, "required": ["collection", "email", "role"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Invite a collection viewer", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002", "email": "viewer@example.com", "role": "viewer" } }]
+    },
+    {
+      "key": "collections.access.revoke", "handler": "collections.access.revoke", "instructionsPath": "operations/collections.access.revoke.md",
+      "summary": "Remove one collection invitation or collaborator grant.",
+      "input": { "type": "object", "properties": { "collection": { "type": "string", "minLength": 1 }, "grant": { "type": "string", "format": "uuid" } }, "required": ["collection", "grant"], "additionalProperties": false },
+      "output": { "type": "object", "additionalProperties": true },
+      "examples": [{ "name": "Remove collection access", "input": { "collection": "playbooks://collection/00000000-0000-4000-8000-000000000002", "grant": "00000000-0000-4000-8000-000000000004" } }]
     },
     {
       "key": "runs.create", "handler": "runs.create", "instructionsPath": "operations/runs.create.md",

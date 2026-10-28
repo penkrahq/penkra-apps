@@ -20,7 +20,10 @@ const state = {
   modal: null,
   autosaveStatus: "",
   rail: { published: 0, drafts: 0, likes: 0, runs: [] },
+  cache: new Map(),
 };
+
+let loadSequence = 0;
 
 const icons = {
   search: '<circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path>',
@@ -224,12 +227,16 @@ function renderEditor() {
 
 function renderModelRows(models) {
   if (!models.length) return '<p class="muted">No preferences.</p>';
-  return `<div class="stack">${models.map((model, index) => `<div class="repeat-row model-row" data-model-index="${index}">
+  return `<div class="stack">${models.map((model, index) => {
+    const possible = state.possibleModels.filter((entry) => entry.provider === model.provider);
+    const known = possible.some((entry) => entry.model === model.model);
+    return `<div class="repeat-row model-row" data-model-index="${index}">
     <select data-model-provider><option value="codex" ${model.provider === "codex" ? "selected" : ""}>ChatGPT</option><option value="claudeAgent" ${model.provider === "claudeAgent" ? "selected" : ""}>Claude</option><option value="opencode" ${model.provider === "opencode" ? "selected" : ""}>OpenCode</option></select>
-    <input data-model-name list="model-catalog" value="${esc(model.model)}" placeholder="Model ID" />
+    <select data-model-name aria-label="Model">${known ? "" : `<option value="${esc(model.model)}" selected>${esc(model.model)} (unavailable)</option>`}${possible.map((entry) => `<option value="${esc(entry.model)}" ${entry.model === model.model ? "selected" : ""}>${esc(entry.name)}</option>`).join("")}</select>
     <input data-model-options value="${esc(JSON.stringify(model.options ?? {}))}" placeholder='Options JSON' />
     <div><button class="mini" data-move-model="up" title="Move up">↑</button><button class="mini" data-move-model="down" title="Move down">↓</button><button class="mini" data-remove-model title="Remove">×</button></div>
-  </div>`).join("")}</div><datalist id="model-catalog">${state.possibleModels.map((model) => `<option value="${esc(model.model)}">${esc(model.name)} · ${esc(model.provider)}</option>`).join("")}</datalist>`;
+  </div>`;
+  }).join("")}</div>`;
 }
 
 function renderFileRows(files) {
@@ -318,65 +325,87 @@ function relative(value) {
   return `${Math.floor(hours / 24)}d`;
 }
 
+function routeCacheKey(route, query, libraryTab) {
+  if (route.name === "editor" || route.name === "collection-editor") return null;
+  return JSON.stringify({ route, query, libraryTab });
+}
+
 async function load() {
-  state.loading = true;
+  const sequence = ++loadSequence;
+  const route = { ...state.route };
+  const query = state.query;
+  const libraryTab = state.libraryTab;
+  const cacheKey = routeCacheKey(route, query, libraryTab);
+  const cached = cacheKey ? state.cache.get(cacheKey) : undefined;
+  state.loading = cached === undefined;
   state.error = null;
+  if (cached !== undefined) state.data = cached;
   render();
   try {
-    const route = state.route;
+    let data;
+    let editor;
     if (route.name === "explore") {
-      const includeProfiles = state.query.trim().length > 0;
+      const includeProfiles = query.trim().length > 0;
       const [playbooks, collections, tags, profilePlaybooks, profileCollections] = await Promise.all([
-        api.listPlaybooks({ query: state.query, view: "explore", tag: route.tag, limit: 50 }),
-        api.listCollections({ query: state.query }).then((result) => ({ ...result, items: result.items.filter((item) => item.visibility === "public") })), api.listTags(),
+        api.listPlaybooks({ query, view: "explore", tag: route.tag, limit: 50 }),
+        api.listCollections({ query }).then((result) => ({ ...result, items: result.items.filter((item) => item.visibility === "public") })),
+        api.listTags(),
         includeProfiles ? api.listPlaybooks({ query: "", view: "explore", limit: 100 }) : { items: [] },
         includeProfiles ? api.listCollections({ query: "" }) : { items: [] },
       ]);
-      const authorQuery = state.query.trim().toLocaleLowerCase();
+      const authorQuery = query.trim().toLocaleLowerCase();
       const profileMap = new Map();
       for (const item of [...profilePlaybooks.items, ...profileCollections.items.filter((entry) => entry.visibility === "public")]) {
         if (item.author.name?.toLocaleLowerCase().includes(authorQuery)) profileMap.set(item.author.id, item.author);
       }
-      state.data = { playbooks, collections, tags, profiles: [...profileMap.values()] };
+      data = { playbooks, collections, tags, profiles: [...profileMap.values()] };
     } else if (route.name === "library") {
-      if (state.libraryTab === "collections") {
-        const result = await api.listCollections({ query: state.query });
-        state.data = { items: result.items.filter((item) => item.access !== "viewer" || item.visibility === "private" || item.liked) };
-      } else if (state.libraryTab === "likes") {
+      if (libraryTab === "collections") {
+        const result = await api.listCollections({ query });
+        data = { items: result.items.filter((item) => item.access !== "viewer" || item.visibility === "private" || item.liked) };
+      } else if (libraryTab === "likes") {
         const [playbooks, collections] = await Promise.all([
-          api.listPlaybooks({ query: state.query, view: "likes", limit: 100 }),
-          api.listCollections({ query: state.query }),
+          api.listPlaybooks({ query, view: "likes", limit: 100 }),
+          api.listCollections({ query }),
         ]);
-        state.data = { ...playbooks, collections: collections.items.filter((item) => item.liked) };
-      } else if (state.libraryTab === "published") {
+        data = { ...playbooks, collections: collections.items.filter((item) => item.liked) };
+      } else if (libraryTab === "published") {
         const [playbooks, collections] = await Promise.all([
-          api.listPlaybooks({ query: state.query, view: "published", limit: 100 }),
-          api.listCollections({ query: state.query }),
+          api.listPlaybooks({ query, view: "published", limit: 100 }),
+          api.listCollections({ query }),
         ]);
-        state.data = { ...playbooks, collections: collections.items.filter((item) => item.access === "owner" || item.access === "editor") };
-      } else state.data = await api.listPlaybooks({ query: state.query, view: state.libraryTab, limit: 100 });
-    } else if (route.name === "playbook") state.data = await api.getPlaybook(route.id);
+        data = { ...playbooks, collections: collections.items.filter((item) => item.access === "owner" || item.access === "editor") };
+      } else data = await api.listPlaybooks({ query, view: libraryTab, limit: 100 });
+    } else if (route.name === "playbook") data = await api.getPlaybook(route.id);
     else if (route.name === "editor") {
-      if (route.id && state.editor?.id !== route.id) state.editor = await api.getPlaybook(route.id);
-      else if (!route.id && !state.editor) state.editor = newPlaybookDraft();
+      if (route.id && state.editor?.id !== route.id) editor = await api.getPlaybook(route.id);
+      else if (!route.id && !state.editor) editor = newPlaybookDraft();
     }
-    else if (route.name === "collection") state.data = await api.getCollection(route.id);
+    else if (route.name === "collection") data = await api.getCollection(route.id);
     else if (route.name === "collection-editor") {
-      if (route.id && state.editor?.id !== route.id) state.editor = await api.getCollection(route.id);
-      else if (!route.id && !state.editor) state.editor = newCollectionDraft();
+      if (route.id && state.editor?.id !== route.id) editor = await api.getCollection(route.id);
+      else if (!route.id && !state.editor) editor = newCollectionDraft();
     }
-    else if (route.name === "collections") state.data = await api.listCollections({ query: state.query });
-    else if (route.name === "runs") state.data = await api.listRuns({ limit: 100 });
-    else if (route.name === "run") state.data = await api.getRun(route.id);
-    else if (route.name === "profile") state.data = await api.getProfile(route.id);
+    else if (route.name === "collections") data = await api.listCollections({ query });
+    else if (route.name === "runs") data = await api.listRuns({ limit: 100 });
+    else if (route.name === "run") data = await api.getRun(route.id);
+    else if (route.name === "profile") data = await api.getProfile(route.id);
+
+    if (sequence !== loadSequence) return;
+    if (editor !== undefined) state.editor = editor;
+    if (data !== undefined) {
+      state.data = data;
+      if (cacheKey) state.cache.set(cacheKey, data);
+    }
   } catch (error) {
-    state.error = error instanceof Error ? error.message : String(error);
+    if (sequence !== loadSequence) return;
+    if (cached === undefined) state.error = error instanceof Error ? error.message : String(error);
   } finally {
+    if (sequence !== loadSequence) return;
     state.loading = false;
     render();
   }
 }
-
 function render() {
   let content;
   if (state.loading) content = '<div class="loading"><span></span>Loading</div>';
@@ -633,6 +662,14 @@ root.addEventListener("input", (event) => {
 });
 
 root.addEventListener("change", (event) => {
+  if (event.target.matches("[data-model-provider]")) {
+    const index = Number(event.target.closest("[data-model-index]").dataset.modelIndex);
+    syncEditorFromDom();
+    state.editor.models[index].model = state.possibleModels.find((model) => model.provider === event.target.value)?.model ?? "";
+    render();
+    schedulePlaybookAutosave();
+    return;
+  }
   if (event.target.closest(".editor-layout")) schedulePlaybookAutosave();
 });
 
@@ -673,7 +710,7 @@ async function refreshRail() {
       likes: published.items.filter((item) => item.access === "owner").reduce((total, item) => total + Number(item.likes || 0), 0),
       runs: runs.items,
     };
-    render();
+    if (state.route.name !== "editor" && state.route.name !== "collection-editor") render();
   } catch {
     // The main surface owns request errors; the rail remains usable without counts.
   }
