@@ -417,7 +417,7 @@ async function reconcileSelectedEntry(parentPath, entries) {
   state.selected = replacement;
   if (selected.kind !== "file") return;
   const kind = state.preview?.kind ?? previewKind(replacement);
-  if (kind !== "text" && kind !== "markdown" && kind !== "svg") {
+  if (kind !== "text" && kind !== "markdown" && kind !== "svg" && kind !== "table") {
     await loadPreview(replacement);
     return;
   }
@@ -540,6 +540,13 @@ async function loadPreview(entry) {
   if (!(file instanceof Blob)) {
     cleanupPdf();
     cleanupObjectUrl();
+    const draft = state.drafts.get(entry.relativePath);
+    if (draft?.dirty) {
+      draft.conflict = { kind: "too-large", diskSource: null };
+      draft.showDiff = false;
+      state.preview = { kind: kind === "unsupported" ? "text" : kind, source: draft.source };
+      return;
+    }
     state.preview = file;
     return;
   }
@@ -804,12 +811,12 @@ function previewBody() {
   }
   const draft = draftFor();
   if (preview.kind === "table" && state.tableMode === "preview")
-    return tablePreview(draft?.source ?? preview.source);
+    return `${conflictBanner(draft)}${tablePreview(draft?.source ?? preview.source)}`;
   if (preview.kind === "markdown" && state.markdownMode === "preview")
-    return `<article class="markdown-preview">${renderMarkdown(draft?.source ?? preview.source)}</article>`;
+    return `${conflictBanner(draft)}<article class="markdown-preview">${renderMarkdown(draft?.source ?? preview.source)}</article>`;
   if (preview.kind === "svg" && state.svgMode === "preview") {
     cleanupObjectUrl();
-    return `<figure class="svg-preview"><div class="svg-canvas"><div class="svg-document" data-svg-preview aria-label="Preview of ${escapeHtml(state.selected.name)}"></div></div><figcaption>Scalable vector graphic</figcaption></figure>`;
+    return `${conflictBanner(draft)}<figure class="svg-preview"><div class="svg-canvas"><div class="svg-document" data-svg-preview aria-label="Preview of ${escapeHtml(state.selected.name)}"></div></div><figcaption>Scalable vector graphic</figcaption></figure>`;
   }
   if (preview.kind === "svg") cleanupObjectUrl();
   return `<div class="editor-shell">${conflictBanner(draft)}${conflictDiff(draft)}<div class="source-editor" data-editor></div></div>`;
