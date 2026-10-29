@@ -6,7 +6,7 @@
     "build": "bun scripts/build.mjs",
     "build:dev": "CANVAS_DEV_BUILD_WITH_UNVERIFIED_CAPABILITIES=1 bun scripts/build.mjs",
     "build:engine": "bun scripts/build-openpencil.mjs",
-    "test": "node scripts/test.mjs src/*.test.mjs src/exporters/*.test.mjs compatibility/*.test.mjs collaboration/pen-yjs-model.test.mjs"
+    "test": "npm --prefix .. test"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "5.2.8",

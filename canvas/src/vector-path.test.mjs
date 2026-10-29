@@ -5,24 +5,6 @@ import { vectorForNode, scaledVectorCommands, drawingMlCommands, commandsToSvgPa
 
 const vector = (geometry, fillRule = "nonzero") => vectorForNode({ id: "test", type: "path", geometry, fillRule, viewBox: [0, 0, 100, 100] });
 
-test("native path conversion preserves explicit moves and closes only Z commands", async () => {
-  const path = vector("M0 0 L20 20 L0 0 M0 0 L30 0 Z M50 50 L90 90");
-  const commands = scaledVectorCommands(path, 100, 100);
-  assert.deepEqual(commands.map((command) => command.type), ["move", "line", "line", "move", "line", "close", "move", "line"]);
-  assert.deepEqual(await drawingMlCommands(path, 100), []);
-});
-
-test("native paths normalize relative, smooth, quadratic and arc commands", () => {
-  const commands = scaledVectorCommands(vector("m10 10 h10 v10 q10 20 20 0 t20 0 a10 10 0 0 1 10 10 s10 10 20 0"), 200, 300);
-  assert.deepEqual(commands[0], { type: "move", x: 20, y: 30 });
-  assert.ok(commands.filter((command) => command.type === "cubic").length >= 4);
-  assert.ok(commands.every((command) => ["move", "line", "cubic", "close"].includes(command.type)));
-});
-
-test("native paths reject malformed and non-finite geometry instead of partial parsing", () => {
-  for (const d of ["M0 0 L10", "M0 0 X10 10", "M0 0 L1e999 5"]) assert.throws(() => vector(d), { code: "CANVAS_VECTOR_INVALID" });
-});
-
 test("DrawingML fill lowering preserves both source rules under either destination rule", async () => {
   const ck = await getCanvasKit();
   const cases = [

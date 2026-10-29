@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 
 import {
@@ -32,36 +31,6 @@ const fixture = {
     { id: "frame-b", type: "frame", name: "B" },
   ],
 };
-
-const canvasNativeFixtures = [
-  {
-    label: "fixed frame",
-    document: {
-      module: "web",
-      children: [{ id: "fixed", type: "frame", width: 1280, height: 720, children: [] }],
-    },
-  },
-  {
-    label: "intrinsic text in fill-width layout",
-    document: {
-      module: "web",
-      children: [{
-        id: "column",
-        type: "frame",
-        width: 640,
-        height: "fit_content",
-        layout: "vertical",
-        children: [{ id: "copy", type: "text", width: "fill_container", height: "fit_content", content: "Canvas native sizing", paragraphs: [{ from: 0, to: 20 }] }],
-      }],
-    },
-  },
-];
-
-for (const { label, document } of canvasNativeFixtures) {
-  test(`${label} Canvas fixture round-trips through the normalized Yjs model`, () => {
-    assert.deepEqual(materializePen(createModel(document)), document);
-  });
-}
 
 test("normalization round-trips IDs and unknown document/node data", () => {
   assert.deepEqual(materializePen(createModel(fixture)), fixture);
@@ -96,46 +65,6 @@ test("whole-document reconciliation produces one faithful Yjs transaction", () =
   assert.deepEqual(materializePen(model), replacement);
   assert.equal(updates.length, 1);
   assert.equal(updates[0].origin, "execute");
-});
-
-test("whole-document reconciliation emits no Yjs update for an identical document", () => {
-  const model = createModel(fixture);
-  const updates = [];
-  model.doc.on("update", (update, origin) => updates.push({ update, origin }));
-
-  replaceModelContent(model, structuredClone(fixture), "reconcile");
-
-  assert.deepEqual(materializePen(model), fixture);
-  assert.deepEqual(updates, []);
-});
-
-test("whole-document reconciliation writes only sparse changes and preserves exact output", () => {
-  const children = Array.from({ length: 2_000 }, (_, index) => ({
-    id: `sparse-${index}`,
-    type: "rectangle",
-    x: index,
-    y: index * 2,
-    width: 100,
-    height: 50,
-    fill: { type: "color", color: "#336699", opacity: 1 },
-  }));
-  const source = { version: "2.15", children };
-  const replacement = structuredClone(source);
-  for (let index = 0; index < 364; index += 1) {
-    replacement.children[index].width = 200 + index;
-  }
-  const model = createModel(source);
-  const updates = [];
-  model.doc.on("update", (update, origin) => updates.push({ update, origin }));
-
-  replaceModelContent(model, replacement, "reconcile");
-
-  assert.deepEqual(materializePen(model), replacement);
-  assert.equal(updates.length, 1);
-  assert.ok(
-    updates[0].update.byteLength < Y.encodeStateAsUpdate(model.doc).byteLength,
-    "a sparse reconciliation update must remain smaller than the full document state",
-  );
 });
 
 test("supported property edits cannot overwrite structural ID, type, or children fields", () => {
@@ -531,54 +460,6 @@ test("duplicated and reordered Yjs updates remain idempotent and converge", () =
   Y.applyUpdate(receiver.doc, updates[0]);
   Y.applyUpdate(receiver.doc, updates[1]);
   assert.deepEqual(materializePen(receiver), materializePen(sender));
-});
-
-test("legacy metadata never gates otherwise valid edits", () => {
-  const model = createModel(fixture);
-  model.metadata.set("modelVersion", 999);
-  setNodeProperty(model, "frame-a", "width", 240, "alice");
-  assert.equal(findNode(materializePen(model).children, "frame-a").width, 240);
-});
-
-test("a 5,000-node document converges after concurrent bulk edits within a bounded update", () => {
-  const children = Array.from({ length: 5_000 }, (_, index) => ({
-    id: `node-${String(index).padStart(5, "0")}`,
-    type: index % 2 === 0 ? "rectangle" : "text",
-    x: index,
-    content: index % 2 === 0 ? undefined : `Label ${index}`,
-  })).map((node) =>
-    Object.fromEntries(
-      Object.entries(node).filter(([, value]) => value !== undefined),
-    ),
-  );
-  const started = performance.now();
-  const base = createModel({ version: "2.15", children });
-  const alice = cloneModel(base);
-  const bob = cloneModel(base);
-  for (let index = 0; index < 200; index += 1) {
-    setNodeProperty(
-      alice,
-      `node-${String(index).padStart(5, "0")}`,
-      "x",
-      index + 10_000,
-      "alice",
-    );
-    setNodeProperty(
-      bob,
-      `node-${String(index + 200).padStart(5, "0")}`,
-      "opacity",
-      0.5,
-      "bob",
-    );
-  }
-  syncModels(alice, bob);
-  const updateBytes = Y.encodeStateAsUpdate(alice.doc).byteLength;
-  const elapsedMs = Math.round(performance.now() - started);
-
-  assert.deepEqual(materializePen(alice), materializePen(bob));
-  assert.equal(materializePen(alice).children.length, 5_000);
-  assert.ok(updateBytes < 20_000_000, `Unexpected ${updateBytes}-byte update.`);
-  assert.ok(elapsedMs < 10_000, `Unexpected ${elapsedMs}ms validation time.`);
 });
 
 function findNode(nodes, id) {

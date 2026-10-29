@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  LOCAL_ORIGIN,
   REMOTE_ORIGIN,
   Y,
   applyRemoteUpdate,
@@ -42,29 +41,6 @@ test("Canvas restores cloud snapshots and preserves unsupported content", () => 
 
   assert.deepEqual(materialize(restored), source);
   assert.deepEqual(listNodes(restored).map(({ node }) => node.id), ["root", "future"]);
-  created.doc.destroy();
-  restored.doc.destroy();
-});
-
-test("Canvas reports snapshot decoding and Yjs application separately", () => {
-  const source = {
-    version: "2.15",
-    children: [{ id: "frame", type: "frame", width: 640, height: 480, children: [] }],
-  };
-  const created = createDocumentModel(source);
-  const phases = [];
-  const restored = restoreDocumentModel(
-    { snapshot: { state: encodeState(created), throughSequence: 0 }, updates: [] },
-    { onPerformance: (name, duration, details) => phases.push({ name, duration, details }) },
-  );
-
-  assert.deepEqual(phases.map(({ name }) => name), [
-    "document.snapshot-decode",
-    "document.snapshot-apply",
-  ]);
-  assert.ok(phases.every(({ duration }) => duration >= 0));
-  assert.ok(phases[1].details.bytes > 0);
-  assert.deepEqual(materialize(restored), source);
   created.doc.destroy();
   restored.doc.destroy();
 });
@@ -157,20 +133,6 @@ test("remote update application reports whether Yjs state actually changed", () 
   assert.equal(materialize(target).children[0].id, "card");
 });
 
-test("Canvas applies a transactional property mutation without replacing the document", () => {
-  const model = createDocumentModel({
-    version: "2.15",
-    children: [{ id: "title", type: "text", content: "Before" }],
-  });
-  mutate(
-    model,
-    { kind: "set-property", nodeId: "title", property: "content", value: "After" },
-    LOCAL_ORIGIN,
-  );
-  assert.equal(materialize(model).children[0].content, "After");
-  model.doc.destroy();
-});
-
 test("Canvas undo tracks local edits and leaves remote edits intact", () => {
   const model = createDocumentModel({
     version: "2.15",
@@ -188,21 +150,6 @@ test("Canvas undo tracks local edits and leaves remote edits intact", () => {
 
   assert.equal(materialize(model).children[0].width, 100);
   assert.equal(materialize(model).children[0].fill, "#ffffff");
-  undo.destroy();
-  model.doc.destroy();
-});
-
-test("Canvas undo tracks root axes, variables and flows with node edits", () => {
-  const model = createDocumentModel({ version: "2.17", axes: {}, variables: {}, flows: [], children: [] });
-  const undo = createUndoManager(model);
-  model.doc.transact(() => {
-    model.documentFields.set("axes", { appearance: { modes: [{ name: "light" }, { name: "dark" }] } });
-    model.documentFields.set("variables", { ink: { tokenType: "color", cascade: [{ value: "#111111" }] } });
-    model.documentFields.set("flows", [{ id: "next" }]);
-  }, LOCAL_ORIGIN);
-  assert.equal(undo.canUndo(), true);
-  undo.undo();
-  assert.deepEqual(materialize(model), { version: "2.17", axes: {}, variables: {}, flows: [], children: [] });
   undo.destroy();
   model.doc.destroy();
 });

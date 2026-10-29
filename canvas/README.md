@@ -36,3 +36,7 @@ result, and export the finished work.
 For work that must follow existing brand assets or examples, provide those inputs with the task and
 say which parts should be reused. For important wording or facts, provide the approved content or ask
 the agent to confirm it before writing.
+
+## Release
+
+Before publishing any Canvas version, run `node --test canvas/compatibility/pdf-profile-conformance.test.mjs` with Docker image `penkra-verapdf:1.30.2` present or `CANVAS_VERAPDF` pointing to veraPDF 1.30.2, and report the result in the release notes.

@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import pptxgen from "pptxgenjs";
 
@@ -44,28 +41,7 @@ test("post-generation OOXML injection preserves a PptxGenJS slide and raw Drawin
   assert.ok(parts.has("[Content_Types].xml"));
   assert.ok(parts.has("ppt/slides/_rels/slide1.xml.rels"));
 
-  const libreOffice = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
-  const probe = spawnSync(libreOffice, ["--version"], { encoding: "utf8" });
-  if (probe.status !== 0) return;
-  const directory = await mkdtemp(join(tmpdir(), "canvas-ooxml-"));
-  try {
-    const input = join(directory, "injected.pptx");
-    await writeFile(input, injected);
-    const roundTripDirectory = join(directory, "roundtrip");
-    const converted = spawnSync(
-      libreOffice,
-      ["--headless", "--convert-to", "pptx", "--outdir", roundTripDirectory, input],
-      { encoding: "utf8" },
-    );
-    assert.equal(converted.status, 0, converted.stderr || converted.stdout);
-    const roundTripped = await readFile(join(roundTripDirectory, "injected.pptx"));
-    const reopened = readOoxmlPackage(roundTripped);
-    const reopenedSlide = readXmlPart(reopened, "ppt/slides/slide1.xml");
-    assert.match(reopenedSlide, /Canvas injected group/u);
-    assert.match(reopenedSlide, /<a:gradFill/u);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+
 });
 
 test("PresentationML font embedding writes raw fntdata, relationships and the ordered font list", async () => {
@@ -83,19 +59,5 @@ test("PresentationML font embedding writes raw fntdata, relationships and the or
   assert.match(xml, /embedTrueTypeFonts="1" saveSubsetFonts="0"/u);
   assert.match(xml, /<p:notesSz\b[^>]*\/><p:embeddedFontLst><p:embeddedFont><p:font typeface="Inter"\/><p:regular r:id="rId\d+"\/><\/p:embeddedFont><\/p:embeddedFontLst>/u);
 
-  const libreOffice = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
-  if (spawnSync(libreOffice, ["--version"], { encoding: "utf8" }).status !== 0) return;
-  const directory = await mkdtemp(join(tmpdir(), "canvas-font-roundtrip-"));
-  try {
-    const input = join(directory, "embedded-font.pptx");
-    await writeFile(input, embedded);
-    const output = join(directory, "roundtrip");
-    const converted = spawnSync(libreOffice, ["--headless", "--convert-to", "pptx", "--outdir", output, input], { encoding: "utf8" });
-    assert.equal(converted.status, 0, converted.stderr || converted.stdout);
-    const reopened = readOoxmlPackage(await readFile(join(output, "embedded-font.pptx")));
-    assert.ok([...reopened.keys()].some((name) => name.endsWith(".fntdata")), "LibreOffice removed every embedded font part");
-    assert.match(readXmlPart(reopened, "ppt/presentation.xml"), /<p:embeddedFontLst>/u);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+
 });

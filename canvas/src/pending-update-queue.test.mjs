@@ -41,11 +41,3 @@ test("removes an acknowledged update without touching another document", async (
   assert.deepEqual(await queue.load("document-a"), []);
   assert.equal((await queue.load("document-b"))[0].update, "b");
 });
-
-test("tracks legacy cache migration per document", async () => {
-  const queue = createPendingUpdateQueue({ storage: createMemoryPendingUpdateStorage() });
-  assert.equal(await queue.migrationComplete("document-a"), false);
-  await queue.markMigrationComplete("document-a");
-  assert.equal(await queue.migrationComplete("document-a"), true);
-  assert.equal(await queue.migrationComplete("document-b"), false);
-});

@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": [
+    "**/node_modules",
+    "**/dist",
+    "**/build",
+    "**/output",
+    "**/tmp",
+    "canvas/vendor",
+    "canvas/research",
+    "canvas/compatibility",
+    "**/*.min.js"
+  ],
+  "plugins": [
+    "eslint",
+    "oxc",
+    "react",
+    "unicorn",
+    "typescript"
+  ],
+  "categories": {
+    "correctness": "warn",
+    "suspicious": "warn",
+    "perf": "warn"
+  },
+  "rules": {
+    "react-in-jsx-scope": "off",
+    "eslint/no-shadow": "off",
+    "eslint/no-await-in-loop": "off"
+  }
+}

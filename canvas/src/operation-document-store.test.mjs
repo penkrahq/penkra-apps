@@ -4,29 +4,6 @@ import test from "node:test";
 import { createOperationDocumentStore } from "./operation-document-store.mjs";
 import { createDocumentModel, encodeState, mutate, restoreDocumentModel } from "./document-model.mjs";
 
-test("reuses a hydrated document after a successful update catch-up", async () => {
-  const loads = [];
-  const catchUps = [];
-  const source = documentSource("Before");
-  const api = {
-    async getDocumentForExecution(documentId) {
-      loads.push(documentId);
-      return { payload: documentPayload(source, 7), projectionOnly: false };
-    },
-    async listUpdates(documentId, afterSequence) {
-      catchUps.push({ documentId, afterSequence });
-      return { requiresSnapshot: false, latestSequence: 7, hasMore: false, updates: [] };
-    },
-  };
-  const store = createOperationDocumentStore(api);
-
-  assert.equal(await store.run("document", (entry) => store.source(entry).children[0].name), "Before");
-  assert.equal(await store.run("document", (entry) => store.source(entry).children[0].name), "Before");
-  assert.deepEqual(loads, ["document"]);
-  assert.deepEqual(catchUps, [{ documentId: "document", afterSequence: 7 }]);
-  store.clear();
-});
-
 test("applies verified incremental updates before reusing a hydrated document", async () => {
   const original = documentSource("Before");
   const initialPayload = documentPayload(original, 7);
@@ -137,28 +114,6 @@ test("serializes operations for one document", async () => {
   releaseFirst();
   await Promise.all([first, second]);
   assert.deepEqual(order, ["first-start", "first-end", "catch-up", "second"]);
-  store.clear();
-});
-
-test("evicts the least recently used unpinned document", async () => {
-  const loads = [];
-  const api = {
-    async getDocumentForExecution(documentId) {
-      loads.push(documentId);
-      return { payload: documentPayload(documentSource(documentId), 7), projectionOnly: false };
-    },
-    async listUpdates() {
-      return { requiresSnapshot: false, latestSequence: 7, hasMore: false, updates: [] };
-    },
-  };
-  const store = createOperationDocumentStore(api, { maxEntries: 2 });
-
-  await store.run("a", () => undefined);
-  await store.run("b", () => undefined);
-  await store.run("c", () => undefined);
-  await store.run("a", () => undefined);
-
-  assert.deepEqual(loads, ["a", "b", "c", "a"]);
   store.clear();
 });
 

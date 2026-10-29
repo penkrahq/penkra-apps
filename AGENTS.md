@@ -133,11 +133,9 @@ higher-level client boundary.
 
 ## Tests
 
-- Never add tests whose purpose is to freeze or police prose, instructions, documentation, help
-  wording, labels, headings, messages, or other authored copy.
-- Test behavior, structured data, schemas, stable machine identifiers, error codes, and rendered
-  outcomes. Text may be fixture data when the behavior under test operates on text, but assertions
-  must not make exact wording a product contract.
+Run `npm test` at the repository root for the retained security and data-integrity checks.
+Keep a test only for a failure that can silently cause data loss, a hang, a security hole,
+or provider contract breakage and that types or normal use would not catch.
 
 ## Penkra Thread and Live-QA Boundary
 

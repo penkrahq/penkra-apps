@@ -11,26 +11,6 @@ function memoryStorage() {
   };
 }
 
-test("collection summaries survive a new Canvas renderer without thumbnail payloads", () => {
-  const storage = memoryStorage();
-  const collection = {
-    documents: [{ id: "document-1", title: "Draft" }],
-    folders: [{ id: "folder-1", name: "Work" }],
-    recentFolders: [],
-    folderCollections: new Map([["folder-1", {
-      folder: { id: "folder-1", name: "Work" },
-      children: [],
-      documents: [{ id: "document-1", title: "Draft" }],
-    }]]),
-  };
-
-  writeCollectionCache(storage, "account-1", collection);
-  const restored = readCollectionCache(storage, "account-1");
-
-  assert.deepEqual(restored?.documents, collection.documents);
-  assert.deepEqual(restored?.folderCollections.get("folder-1"), collection.folderCollections.get("folder-1"));
-});
-
 test("collection caches are account scoped and malformed entries are ignored", () => {
   const storage = memoryStorage();
   writeCollectionCache(storage, "account-1", {

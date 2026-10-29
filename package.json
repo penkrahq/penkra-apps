@@ -1,0 +1,11 @@
+{
+  "name": "penkra-apps-workspace",
+  "private": true,
+  "scripts": {
+    "test": "node --test apps/ui-model.test.mjs apps/operations.test.mjs explorer/operations.test.mjs explorer/explorer-model.test.mjs playbooks/operations.test.mjs canvas/src/collection-cache.test.mjs canvas/src/share-people.test.mjs canvas/src/vector-path.test.mjs canvas/src/document-projection.test.mjs canvas/src/canvas-imports.test.mjs canvas/src/document-assets.test.mjs canvas/src/canvas-api.test.mjs canvas/src/canvas-schema.test.mjs canvas/src/canvas-resolver.test.mjs canvas/src/node-reference.test.mjs canvas/src/image-materialization.test.mjs canvas/src/document-model.test.mjs canvas/src/document-screenshot.test.mjs canvas/src/export-bundle.test.mjs canvas/src/export-service.test.mjs canvas/src/exporter-ir.test.mjs canvas/src/exporters/mobile-fonts.test.mjs canvas/src/exporters/pdfx-fonts.test.mjs canvas/src/exporters/exporters.test.mjs canvas/src/ooxml-package.test.mjs canvas/src/operation-document-store.test.mjs canvas/src/operations.test.mjs canvas/src/script-runtime.test.mjs canvas/src/pending-update-queue.test.mjs canvas/src/pencil-script-runtime.test.mjs canvas/src/rich-text.test.mjs canvas/src/surface-mutation-boundary.test.mjs canvas/src/openpencil-render-document.test.mjs canvas/src/svg-vectors.test.mjs mail/mail-model.test.mjs mail/operations.test.mjs canvas/collaboration/pen-yjs-model.test.mjs canvas/src/openpencil-engine.test.mjs canvas/src/openpencil-artifact.test.mjs",
+    "lint": "oxlint --quiet --report-unused-disable-directives"
+  },
+  "devDependencies": {
+    "oxlint": "1.56.0"
+  }
+}

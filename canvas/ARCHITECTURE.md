@@ -1,8 +1,8 @@
 # Canvas architecture
 
 This document describes Canvas as implemented. It is not a plan. Unfinished and deferred Canvas
-work belongs only in the ignored local `TODO.md`; measurements and historical design rationale live
-under `research/`.
+work belongs only in the ignored local `TODO.md`. Historical measurements and design rationale are
+available in the pre-P36 commit `bbe61bd49c7cec7b003e2ff3c23669d40236d1c5`.
 
 ## Product boundary
 
@@ -147,9 +147,4 @@ documents go to recoverable Trash.
 
 ## Evidence
 
-- `research/implementation-progress.md` — reconciled implementation and gate evidence.
-- `research/canvas-architecture-revision-4.md` — complete historical revision-4 design, stages,
-  reviews, and rationale.
-- `research/code-review-fix-status.md` — revision-4 correction record.
-- `research/ui-qa-2026-09-04.md` — live and automated QA record.
-- `compatibility/` — executable browser, export, and platform-conformance evidence.
+Historical design and measurement evidence is available in commit `bbe61bd49c7cec7b003e2ff3c23669d40236d1c5`. The PDF profile conformance check remains in `compatibility/pdf-profile-conformance.test.mjs`.
