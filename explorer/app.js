@@ -785,12 +785,20 @@ function tablePreview(source) {
   return `<div class="table-preview"><div class="table-summary"><span>${dataRows.toLocaleString()} data row${dataRows === 1 ? "" : "s"} · ${parsed.columnCount.toLocaleString()} column${parsed.columnCount === 1 ? "" : "s"}</span>${warnings.map((warning) => `<span class="table-warning">${icon("warning")}${escapeHtml(warning)}</span>`).join("")}</div><div class="table-scroll"><table class="data-grid"><thead><tr><th class="row-number" aria-label="Row number"></th>${heading}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
+function formatMiB(bytes) {
+  return (bytes / (1024 * 1024)).toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
 function previewBody() {
   const preview = state.preview;
   if (!preview) return mainStateContent("refresh", "Loading preview…", "");
   if (preview.kind === "too-large") {
-    const size = `${(preview.bytes / (1024 * 1024)).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB`;
-    return `<div class="main-state">${icon("warning")}<strong>${escapeHtml(`Too large to preview (${size}).`)}</strong><span>Open it with another app.</span><div class="preview-actions"><button data-action="open-system">Open</button><button data-action="show-in-finder">Show in Finder</button></div></div>`;
+    const formatted = formatMiB(preview.bytes);
+    const size =
+      formatted === formatMiB(preview.limit)
+        ? `${preview.bytes.toLocaleString()} bytes`
+        : `${formatted} MiB`;
+    return `<div class="main-state">${icon("warning")}<strong>${escapeHtml(`Too large to preview (${size}).`)}</strong><span>Open it with another app.</span><div class="preview-actions"><button class="text-button" data-action="open-system">Open</button><button class="text-button" data-action="show-in-finder">Show in Finder</button></div></div>`;
   }
   if (preview.kind === "unsupported")
     return mainStateContent(
