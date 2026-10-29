@@ -93,7 +93,8 @@ runtime.controller.handle(
     const path = await resolveExisting(root, relativePath);
     const stats = await FS.promises.stat(path);
     if (!stats.isFile()) throw new Error("The selected Explorer entry is not a file.");
-    if (stats.size > MAX_PREVIEW_BYTES) throw new Error("Preview exceeds Explorer's 64 MiB limit.");
+    if (stats.size > MAX_PREVIEW_BYTES)
+      return { kind: "too-large", bytes: stats.size, limit: MAX_PREVIEW_BYTES };
     if (
       !Number.isInteger(offset) ||
       offset < 0 ||

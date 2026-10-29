@@ -421,7 +421,17 @@ async function reconcileSelectedEntry(parentPath, entries) {
     await loadPreview(replacement);
     return;
   }
-  const diskSource = await (await readEntry(state.location, replacement.relativePath)).text();
+  const diskFile = await readEntry(state.location, replacement.relativePath);
+  if (!(diskFile instanceof Blob)) {
+    if (draft?.dirty) {
+      draft.conflict = { kind: "too-large", diskSource: null };
+    } else {
+      cleanupEditor();
+      state.preview = diskFile;
+    }
+    return;
+  }
+  const diskSource = await diskFile.text();
   if (draft?.saving && diskSource === draft.source) {
     draft.savedSource = diskSource;
     draft.dirty = false;
@@ -525,15 +535,22 @@ async function loadPreview(entry) {
   const sequence = activationSequence;
   if (!location) return;
   let kind = previewKind(entry);
+  const file = await readEntry(location, entry.relativePath);
+  if (sequence !== activationSequence || location !== state.location) return;
+  if (!(file instanceof Blob)) {
+    cleanupPdf();
+    cleanupObjectUrl();
+    state.preview = file;
+    return;
+  }
   if (kind === "unsupported") {
-    const file = await readEntry(location, entry.relativePath);
     const bytes = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer());
     if (sequence !== activationSequence || location !== state.location) return;
     if (looksLikeText(bytes, bytes.byteLength < file.size)) kind = "text";
   }
   cleanupPdf();
   if (kind === "text" || kind === "markdown" || kind === "svg" || kind === "table") {
-    const source = await (await readEntry(location, entry.relativePath)).text();
+    const source = await file.text();
     if (sequence !== activationSequence || location !== state.location) return;
     cleanupObjectUrl();
     if (!state.drafts.has(entry.relativePath))
@@ -542,7 +559,6 @@ async function loadPreview(entry) {
     return;
   }
   if (kind === "image" || kind === "video") {
-    const file = await readEntry(location, entry.relativePath);
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (sequence !== activationSequence || location !== state.location) return;
     cleanupObjectUrl();
@@ -551,7 +567,6 @@ async function loadPreview(entry) {
     return;
   }
   if (kind === "pdf") {
-    const file = await readEntry(location, entry.relativePath);
     const data = new Uint8Array(await file.arrayBuffer());
     if (sequence !== activationSequence || location !== state.location) return;
     cleanupObjectUrl();
@@ -715,6 +730,8 @@ function previewHeader() {
 function conflictBanner(draft) {
   if (!draft?.conflict) return "";
   const deleted = draft.conflict.kind === "deleted";
+  if (draft.conflict.kind === "too-large")
+    return `<div class="conflict-banner" role="alert"><div>${icon("warning")}<span><strong>File changed on disk</strong><small>The file on disk is too large to preview. Your unsaved changes are still available.</small></span></div><div class="conflict-actions"><button class="primary" data-action="keep-mine">Keep mine</button></div></div>`;
   return `<div class="conflict-banner" role="alert"><div>${icon("warning")}<span><strong>${deleted ? "File removed on disk" : "File changed on disk"}</strong><small>${deleted ? "Your unsaved version is still available." : "Choose which version to keep before saving."}</small></span></div><div class="conflict-actions">${deleted ? `<button data-action="close-deleted">Close file</button>` : `<button data-action="reload-disk">Reload</button><button data-action="compare-disk" aria-pressed="${draft.showDiff}">Compare</button>`}<button class="primary" data-action="keep-mine">Keep mine</button></div></div>`;
 }
 
@@ -764,6 +781,10 @@ function tablePreview(source) {
 function previewBody() {
   const preview = state.preview;
   if (!preview) return mainStateContent("refresh", "Loading preview…", "");
+  if (preview.kind === "too-large") {
+    const size = `${(preview.bytes / (1024 * 1024)).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB`;
+    return `<div class="main-state">${icon("warning")}<strong>${escapeHtml(`Too large to preview (${size}).`)}</strong><span>Open it with another app.</span><div class="preview-actions"><button data-action="open-system">Open</button><button data-action="show-in-finder">Show in Finder</button></div></div>`;
+  }
   if (preview.kind === "unsupported")
     return mainStateContent(
       "warning",
@@ -1128,7 +1149,9 @@ async function hydrateMarkdownPreview() {
     const relativePath = resolveMarkdownPath(base, source);
     if (!relativePath) continue;
     try {
-      const url = URL.createObjectURL(await readEntry(state.location, relativePath));
+      const file = await readEntry(state.location, relativePath);
+      if (!(file instanceof Blob)) throw new Error("Image is too large to preview.");
+      const url = URL.createObjectURL(file);
       if (sequence !== activationSequence || !image.isConnected) {
         URL.revokeObjectURL(url);
         continue;
@@ -1340,6 +1363,20 @@ root.addEventListener("click", (event) => {
   if (action === "back") void moveHistory(-1);
   if (action === "forward") void moveHistory(1);
   if (action === "up") void moveUp();
+  if ((action === "open-system" || action === "show-in-finder") && state.selected) {
+    const entry = state.selected;
+    void (async () => {
+      if (action === "show-in-finder") await showInFinder(entry);
+      else {
+        const path = await resolveEntryPath(state.location, entry.relativePath);
+        const error = await runtime.shell.openPath(path);
+        if (error) throw new Error(error);
+      }
+    })().catch((error) => {
+      state.error = friendlyError(error, "Explorer could not open this item.");
+      render();
+    });
+  }
   if (action === "choose") void chooseFolder();
   if (action === "new-folder") {
     state.newFolder = true;

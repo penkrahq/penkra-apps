@@ -34,13 +34,16 @@ export async function readEntry(root, relativePath) {
       offset,
       length: BINARY_CHUNK_BYTES,
     });
+    if (result.kind === "too-large") return result;
     const bytes = decodeControllerChunk(result.base64);
     chunks.push(bytes);
     offset += bytes.byteLength;
+    if (offset > MAX_PREVIEW_BYTES)
+      return { kind: "too-large", bytes: result.totalBytes, limit: MAX_PREVIEW_BYTES };
     if (result.complete) return new Blob(chunks);
     if (bytes.byteLength === 0) throw new Error("Explorer could not finish reading this file.");
   } while (offset <= MAX_PREVIEW_BYTES);
-  throw new Error("Preview exceeds Explorer's 64 MiB limit.");
+  return { kind: "too-large", bytes: offset, limit: MAX_PREVIEW_BYTES };
 }
 
 export function writeTextEntry(root, relativePath, source) {
