@@ -154,6 +154,26 @@
       "handler": "messages.read"
     },
     {
+      "key": "messages.attachment",
+      "summary": "Get one attachment of a message by uid and its index from messages.read; saves it into `directory` when given, else returns its content as base64. Never marks or sends.",
+      "instructionsPath": "operations/messages.attachment.md",
+      "input": {
+        "type": "object",
+        "properties": {
+          "account": { "type": "string" },
+          "folder": { "type": "string" },
+          "uid": { "type": "integer", "minimum": 1 },
+          "index": { "type": "integer", "minimum": 0 },
+          "directory": { "type": "string", "minLength": 1 }
+        },
+        "required": ["uid"],
+        "additionalProperties": false
+      },
+      "output": { "type": "object" },
+      "examples": [{ "name": "Get the first attachment", "input": { "uid": 42, "index": 0 } }],
+      "handler": "messages.attachment"
+    },
+    {
       "key": "messages.send",
       "summary": "Send a new email from one account. Consequential: it leaves the user's mailbox as them. Write the body; there is no draft step here.",
       "instructionsPath": "operations/messages.send.md",

@@ -5,6 +5,8 @@
 // Agents act through the public operations; the App tab configures through the
 // private `controller.handle` channel.
 
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { ImapFlow, simpleParser, nodemailer } from "./vendor/mail-runtime.mjs";
 
 const runtime = globalThis.penkra;
@@ -353,12 +355,50 @@ async function opMessagesRead(input) {
     date: parsed.date ? parsed.date.toISOString() : null,
     messageId: parsed.messageId ?? null,
     text: (parsed.text ?? "").trim(),
-    attachments: (parsed.attachments ?? []).map((attachment) => ({
+    attachments: (parsed.attachments ?? []).map((attachment, index) => ({
+      index,
       filename: attachment.filename ?? "(unnamed)",
       contentType: attachment.contentType ?? "application/octet-stream",
       size: attachment.size ?? 0,
     })),
   };
+}
+
+// Largest attachment handed back inline. The content crosses the boundary as
+// base64 JSON, so a ceiling keeps one call from exhausting memory.
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+async function opMessagesAttachment(input) {
+  const account = await resolveAccount(input?.account);
+  const folder = isNonEmptyString(input?.folder) ? input.folder : "INBOX";
+  const uid = Number(input?.uid);
+  if (!Number.isInteger(uid) || uid < 1) throw new Error("A message uid is required.");
+  const index = Number(input?.index ?? 0);
+  if (!Number.isInteger(index) || index < 0) throw new Error("The attachment index must be a whole number from 0.");
+  const { parsed } = await fetchParsed(account, folder, uid);
+  const attachments = parsed.attachments ?? [];
+  const attachment = attachments[index];
+  if (!attachment) throw new Error(`Message ${uid} has ${attachments.length} attachment(s); there is none at index ${index}.`);
+  const size = attachment.content?.length ?? attachment.size ?? 0;
+  if (size > MAX_ATTACHMENT_BYTES) throw new Error(`The attachment is ${size} bytes; the limit is ${MAX_ATTACHMENT_BYTES}.`);
+  const filename = attachment.filename ?? "(unnamed)";
+  const contentType = attachment.contentType ?? "application/octet-stream";
+  const base = { account: account.email, folder, uid, index, filename, contentType, size };
+  if (!isNonEmptyString(input?.directory)) return { ...base, contentBase64: Buffer.from(attachment.content).toString("base64") };
+  if (!path.isAbsolute(input.directory)) throw new Error("The directory must be an absolute path.");
+  await mkdir(input.directory, { recursive: true });
+  // The name is the sender's: keep only its last segment, and never replace an existing file.
+  const clean = path.basename(filename).replace(/[\u0000-\u001f]/g, "").replace(/^\.+/, "") || "attachment";
+  const { name, ext } = path.parse(clean);
+  for (let n = 0; ; n += 1) {
+    const target = path.join(input.directory, n === 0 ? clean : `${name} (${n})${ext}`);
+    try {
+      await writeFile(target, attachment.content, { flag: "wx" });
+      return { ...base, savedTo: target };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+  }
 }
 
 async function opMessagesSend(input) {
@@ -515,6 +555,7 @@ const OPERATIONS = {
   "folders.list": opFoldersList,
   "messages.search": opMessagesSearch,
   "messages.read": opMessagesRead,
+  "messages.attachment": opMessagesAttachment,
   "messages.send": opMessagesSend,
   "messages.reply": opMessagesReply,
   "messages.forward": opMessagesForward,
