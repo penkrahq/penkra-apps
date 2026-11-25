@@ -9,3 +9,6 @@ let them send it from their mail client instead.
 
 `to`, `cc`, and `bcc` accept a string or an array of addresses. Provide `text`
 and/or `html`.
+
+`attachments` is an optional list of absolute file paths to attach. Attach only files
+the user asked you to send; each must exist and be under 25 MB.

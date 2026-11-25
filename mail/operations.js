@@ -5,7 +5,7 @@
 // Agents act through the public operations; the App tab configures through the
 // private `controller.handle` channel.
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ImapFlow, simpleParser, nodemailer } from "./vendor/mail-runtime.mjs";
 
@@ -401,11 +401,28 @@ async function opMessagesAttachment(input) {
   }
 }
 
+// Files the user asked to attach, by absolute path. Each must be an existing
+// regular file within the same size ceiling as incoming attachments.
+async function outgoingAttachments(paths) {
+  if (paths === undefined || paths === null) return undefined;
+  if (!Array.isArray(paths)) throw new Error("attachments must be a list of absolute file paths.");
+  const files = [];
+  for (const file of paths) {
+    if (!isNonEmptyString(file) || !path.isAbsolute(file)) throw new Error("Each attachment must be an absolute file path.");
+    const info = await stat(file).catch(() => null);
+    if (!info?.isFile()) throw new Error(`Attachment is not a file: ${file}`);
+    if (info.size > MAX_ATTACHMENT_BYTES) throw new Error(`Attachment is ${info.size} bytes; the limit is ${MAX_ATTACHMENT_BYTES}: ${file}`);
+    files.push({ filename: path.basename(file), path: file });
+  }
+  return files;
+}
+
 async function opMessagesSend(input) {
   const account = await resolveAccount(input?.account);
   const to = addressList(input?.to);
   if (!to) throw new Error("At least one recipient is required.");
   const subject = isNonEmptyString(input?.subject) ? input.subject : "(no subject)";
+  const attachments = await outgoingAttachments(input?.attachments);
   return withSmtp(account, async (transport) => {
     const info = await transport.sendMail({
       from: account.email,
@@ -415,6 +432,7 @@ async function opMessagesSend(input) {
       subject,
       text: input?.text,
       html: input?.html,
+      attachments,
     });
     return { account: account.email, messageId: info.messageId, accepted: info.accepted, rejected: info.rejected };
   });
@@ -439,6 +457,7 @@ async function opMessagesReply(input) {
     .filter(Boolean)
     .join(" ")
     .trim();
+  const attachments = await outgoingAttachments(input?.attachments);
   return withSmtp(account, async (transport) => {
     const info = await transport.sendMail({
       from: account.email,
@@ -446,6 +465,7 @@ async function opMessagesReply(input) {
       subject,
       text: input?.text,
       html: input?.html,
+      attachments,
       inReplyTo: parsed.messageId ?? undefined,
       references: references || undefined,
     });
