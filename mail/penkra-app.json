@@ -3,7 +3,7 @@
   "slug": "mail",
   "name": "Mail",
   "summary": "Connect your own mailboxes and let people and agents read, search, and send mail over IMAP/SMTP.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "compatibility": { "penkra": ">=0.11.11" },
   "icons": [
     { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }
