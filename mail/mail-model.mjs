@@ -77,9 +77,16 @@ export function escapeHtml(value) {
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
+function decodeEntity(match, entity) {
+  if (entity[0] !== "#") return ENTITIES[entity.toLowerCase()] ?? match;
+  const code = entity[1].toLowerCase() === "x" ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
+  return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+}
+
 /** Plain text of an HTML body, keeping each link as "label (url)". */
 export function htmlToText(html) {
   let s = String(html ?? "");
+  s = s.replace(/<!--[\s\S]*?-->/g, "");
   s = s.replace(/<(head|style|script)\b[\s\S]*?<\/\1>/gi, "");
   s = s.replace(/<a\b[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi, (_, a, b, c, label) => {
     const url = (a ?? b ?? c ?? "").trim();
@@ -89,11 +96,8 @@ export function htmlToText(html) {
   });
   s = s.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|tr|li|h[1-6]|table)>/gi, "\n");
   s = s.replace(/<[^>]*>/g, "");
-  s = s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
-    if (e[0] === "#") return String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
-    return ENTITIES[e.toLowerCase()] ?? m;
-  });
-  return s.split("\n").map((line) => line.replace(/[ \t ]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  s = s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, decodeEntity);
+  return s.split("\n").map((line) => line.replace(/[ \t\u00a0]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** The readable body of a parsed message: its text part, or its HTML part as text when it has no text part. */
