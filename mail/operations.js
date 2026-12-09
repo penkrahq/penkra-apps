@@ -8,6 +8,7 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ImapFlow, simpleParser, nodemailer } from "./vendor/mail-runtime.mjs";
+import { messageText } from "./mail-model.mjs";
 
 const runtime = globalThis.penkra;
 
@@ -354,7 +355,7 @@ async function opMessagesRead(input) {
     cc: parsed.cc?.text ?? "",
     date: parsed.date ? parsed.date.toISOString() : null,
     messageId: parsed.messageId ?? null,
-    text: (parsed.text ?? "").trim(),
+    text: messageText(parsed),
     attachments: (parsed.attachments ?? []).map((attachment, index) => ({
       index,
       filename: attachment.filename ?? "(unnamed)",
@@ -494,7 +495,7 @@ async function opMessagesForward(input) {
     `To: ${parsed.to?.text ?? ""}`,
     "",
   ].join("\n");
-  const body = `${input?.text ? `${input.text}\n\n` : ""}${header}\n${parsed.text ?? ""}`;
+  const body = `${input?.text ? `${input.text}\n\n` : ""}${header}\n${messageText(parsed)}`;
   return withSmtp(account, async (transport) => {
     const info = await transport.sendMail({ from: account.email, to, subject, text: body });
     return { account: account.email, messageId: info.messageId, to, subject };
