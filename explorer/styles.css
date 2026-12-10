@@ -771,24 +771,26 @@ svg {
   font-variant-numeric: tabular-nums;
 }
 .pdf-canvas {
-  scrollbar-gutter: stable;
   min-width: 0;
   min-height: 0;
   flex: 1;
-  overflow: auto;
-  display: grid;
-  place-items: start center;
-  padding: 26px;
+  overflow-y: auto;
+  overflow-x: hidden;
   position: relative;
+}
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.pdf-slot {
+  flex: none;
+  max-width: 100%;
+  background: #fafaf9;
 }
 .pdf-page {
   display: block;
-  visibility: hidden;
-  background: #fafaf9;
-  box-shadow: 0 4px 16px #0004;
-}
-.pdf-page.is-ready {
-  visibility: visible;
 }
 .pdf-loading {
   position: absolute;

@@ -8,7 +8,6 @@ import {
   looksLikeText,
   matchesQuery,
   parentRelative,
-  pdfRenderScale,
   previewKind,
   sortEntries,
   treeRowIndent,
@@ -815,7 +814,7 @@ function previewBody() {
       return mainStateContent("warning", "Couldn’t preview this PDF", preview.error);
     const page = clampPdfPage(preview.page, preview.pageCount || 1);
     const pageCount = preview.pageCount || 0;
-    return `<div class="pdf-preview"><div class="pdf-toolbar" aria-label="PDF controls"><button class="pdf-tool-button pdf-previous" data-action="pdf-previous" aria-label="Previous page" ${page <= 1 ? "disabled" : ""}>${icon("chevron")}</button><span class="pdf-page-indicator" data-pdf-page>${page} / ${pageCount || "…"}</span><button class="pdf-tool-button" data-action="pdf-next" aria-label="Next page" ${!pageCount || page >= pageCount ? "disabled" : ""}>${icon("chevron")}</button><span class="pdf-toolbar-divider" aria-hidden="true"></span><span class="pdf-zoom">${Math.round(preview.zoom * 100)}%</span></div><div class="pdf-canvas" data-pdf-stage><div class="pdf-loading" data-pdf-loading>${icon("refresh", "spin")}<span>Rendering page…</span></div><canvas class="pdf-page" data-pdf-canvas aria-label="Page ${page}"></canvas></div></div>`;
+    return `<div class="pdf-preview"><div class="pdf-toolbar" aria-label="PDF controls"><button class="pdf-tool-button pdf-previous" data-action="pdf-previous" aria-label="Previous page" ${page <= 1 ? "disabled" : ""}>${icon("chevron")}</button><span class="pdf-page-indicator" data-pdf-page>${page} / ${pageCount || "…"}</span><button class="pdf-tool-button" data-action="pdf-next" aria-label="Next page" ${!pageCount || page >= pageCount ? "disabled" : ""}>${icon("chevron")}</button><span class="pdf-toolbar-divider" aria-hidden="true"></span><span class="pdf-zoom">${Math.round(preview.zoom * 100)}%</span></div><div class="pdf-canvas" data-pdf-stage><div class="pdf-loading" data-pdf-loading>${icon("refresh", "spin")}<span>Rendering…</span></div><div class="pdf-pages" data-pdf-pages></div></div></div>`;
   }
   const draft = draftFor();
   if (preview.kind === "table" && state.tableMode === "preview")
@@ -932,61 +931,126 @@ async function ensurePdfDocument(preview) {
 async function hydratePdfPreview() {
   const preview = state.preview;
   const stage = root.querySelector("[data-pdf-stage]");
-  let canvas = root.querySelector("[data-pdf-canvas]");
-  if (preview?.kind !== "pdf" || !stage || !canvas) return;
+  const pages = root.querySelector("[data-pdf-pages]");
+  if (preview?.kind !== "pdf" || !stage || !pages) return;
   try {
-    const document = await ensurePdfDocument(preview);
-    if (state.preview !== preview || !canvas.isConnected) return;
+    const pdf = await ensurePdfDocument(preview);
+    if (state.preview !== preview || !pages.isConnected) return;
     const sequence = ++pdfRenderSequence;
-    preview.pageCount = document.numPages;
+    preview.pageCount = pdf.numPages;
     preview.page = clampPdfPage(preview.page, preview.pageCount);
-    syncPdfToolbar(preview);
-    const page = await document.getPage(preview.page);
-    if (sequence !== pdfRenderSequence || !canvas.isConnected) {
-      page.cleanup();
+    const first = await pdf.getPage(1);
+    if (sequence !== pdfRenderSequence || !pages.isConnected) {
+      first.cleanup();
       return;
     }
-    const baseViewport = page.getViewport({ scale: 1 });
-    const availableWidth = Math.max(1, stage.clientWidth - 52);
-    const scale = pdfRenderScale(baseViewport.width, availableWidth, preview.zoom);
-    const viewport = page.getViewport({ scale });
+    const baseViewport = first.getViewport({ scale: 1 });
+    first.cleanup();
+    const scale = Math.min(3, Math.max(1, stage.clientWidth) / baseViewport.width) * preview.zoom;
     const pixelRatio = Math.min(2, Math.max(1, globalThis.devicePixelRatio || 1));
-    // Render off-screen and swap in only when finished, so a cancelled or superseded render never
-    // leaves the visible canvas cleared.
-    const next = globalThis.document.createElement("canvas");
-    next.className = canvas.className.replace("is-ready", "").trim();
-    next.setAttribute("data-pdf-canvas", "");
-    next.setAttribute("aria-label", canvas.getAttribute("aria-label") ?? "");
-    next.width = Math.max(1, Math.floor(viewport.width * pixelRatio));
-    next.height = Math.max(1, Math.floor(viewport.height * pixelRatio));
-    next.style.width = `${Math.floor(viewport.width)}px`;
-    next.style.height = `${Math.floor(viewport.height)}px`;
-    const context = next.getContext("2d", { alpha: false });
-    if (!context) throw new Error("Canvas rendering is unavailable.");
-    pdfRenderTask = page.render({
-      canvasContext: context,
-      viewport,
-      transform: pixelRatio === 1 ? undefined : [pixelRatio, 0, 0, pixelRatio, 0, 0],
-    });
-    await pdfRenderTask.promise;
-    if (sequence !== pdfRenderSequence || !canvas.isConnected) return;
-    next.classList.add("is-ready");
-    canvas.replaceWith(next);
-    canvas = next;
+    const slots = [];
+    const fragment = globalThis.document.createDocumentFragment();
+    for (let number = 1; number <= pdf.numPages; number += 1) {
+      const slot = globalThis.document.createElement("div");
+      slot.className = "pdf-slot";
+      slot.dataset.page = String(number);
+      slot.setAttribute("aria-label", `Page ${number}`);
+      slot.style.width = `${Math.floor(baseViewport.width * scale)}px`;
+      slot.style.height = `${Math.floor(baseViewport.height * scale)}px`;
+      slots.push(slot);
+      fragment.append(slot);
+    }
+    pages.replaceChildren(fragment);
     root.querySelector("[data-pdf-loading]")?.remove();
-    pdfRenderTask = null;
-    page.cleanup();
+    syncPdfToolbar(preview);
+
+    const requested = new Set();
+    let queue = Promise.resolve();
+    const renderSlot = async (slot) => {
+      const number = Number(slot.dataset.page);
+      if (sequence !== pdfRenderSequence || requested.has(number)) return;
+      requested.add(number);
+      try {
+        const page = await pdf.getPage(number);
+        if (sequence !== pdfRenderSequence) return page.cleanup();
+        const viewport = page.getViewport({ scale });
+        const canvas = globalThis.document.createElement("canvas");
+        canvas.className = "pdf-page";
+        canvas.width = Math.max(1, Math.floor(viewport.width * pixelRatio));
+        canvas.height = Math.max(1, Math.floor(viewport.height * pixelRatio));
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+        const context = canvas.getContext("2d", { alpha: false });
+        if (!context) throw new Error("Canvas rendering is unavailable.");
+        pdfRenderTask = page.render({
+          canvasContext: context,
+          viewport,
+          transform: pixelRatio === 1 ? undefined : [pixelRatio, 0, 0, pixelRatio, 0, 0],
+        });
+        await pdfRenderTask.promise;
+        pdfRenderTask = null;
+        if (sequence !== pdfRenderSequence || !slot.isConnected) return;
+        slot.style.width = canvas.style.width;
+        slot.style.height = canvas.style.height;
+        slot.replaceChildren(canvas);
+        page.cleanup();
+      } catch (error) {
+        requested.delete(number);
+        if (error?.name !== "RenderingCancelledException") throw error;
+      }
+    };
+    const visible = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          queue = queue
+            .then(() => renderSlot(entry.target))
+            .catch((error) => {
+              if (sequence !== pdfRenderSequence || state.preview !== preview) return;
+              preview.error = friendlyError(error, "Explorer could not render this PDF.");
+              render();
+            });
+        }
+      },
+      { root: stage, rootMargin: "1200px 0px" },
+    );
+    for (const slot of slots) visible.observe(slot);
+
+    const abort = new AbortController();
+    const trackPage = () => {
+      const line = stage.getBoundingClientRect().top + stage.clientHeight / 3;
+      let current = 1;
+      for (const slot of slots) {
+        if (slot.getBoundingClientRect().top <= line) current = Number(slot.dataset.page);
+        else break;
+      }
+      if (stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 2) current = slots.length;
+      if (current !== preview.page) {
+        preview.page = current;
+        syncPdfToolbar(preview);
+      }
+    };
+    stage.addEventListener("scroll", trackPage, { passive: true, signal: abort.signal });
+    if (preview.page > 1) slots[preview.page - 1]?.scrollIntoView({ block: "start" });
+
     let observedWidth = stage.clientWidth;
-    pdfResizeObserver = new ResizeObserver((entries) => {
+    const resize = new ResizeObserver((entries) => {
       const nextWidth = entries.at(-1)?.contentRect.width ?? stage.clientWidth;
       if (Math.abs(nextWidth - observedWidth) < 1) return;
       observedWidth = nextWidth;
-      if (state.preview === preview && root.querySelector("[data-pdf-canvas]") === canvas) {
+      if (state.preview === preview && root.querySelector("[data-pdf-pages]") === pages) {
         cleanupPdfView();
         void hydratePdfPreview();
       }
     });
-    pdfResizeObserver.observe(stage);
+    resize.observe(stage);
+    pdfResizeObserver = {
+      disconnect() {
+        resize.disconnect();
+        visible.disconnect();
+        abort.abort();
+      },
+    };
   } catch (error) {
     if (state.preview !== preview || error?.name === "RenderingCancelledException") return;
     preview.error = friendlyError(error, "Explorer could not render this PDF.");
@@ -1433,7 +1497,10 @@ root.addEventListener("click", (event) => {
       state.preview.page + (action === "pdf-next" ? 1 : -1),
       state.preview.pageCount,
     );
-    render();
+    root
+      .querySelector(`[data-pdf-pages] [data-page="${state.preview.page}"]`)
+      ?.scrollIntoView({ block: "start" });
+    syncPdfToolbar(state.preview);
   }
   if (action === "save") void savePath();
   if (action === "reload-disk") {
