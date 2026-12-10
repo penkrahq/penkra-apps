@@ -932,7 +932,7 @@ async function ensurePdfDocument(preview) {
 async function hydratePdfPreview() {
   const preview = state.preview;
   const stage = root.querySelector("[data-pdf-stage]");
-  const canvas = root.querySelector("[data-pdf-canvas]");
+  let canvas = root.querySelector("[data-pdf-canvas]");
   if (preview?.kind !== "pdf" || !stage || !canvas) return;
   try {
     const document = await ensurePdfDocument(preview);
@@ -951,11 +951,17 @@ async function hydratePdfPreview() {
     const scale = pdfRenderScale(baseViewport.width, availableWidth, preview.zoom);
     const viewport = page.getViewport({ scale });
     const pixelRatio = Math.min(2, Math.max(1, globalThis.devicePixelRatio || 1));
-    canvas.width = Math.max(1, Math.floor(viewport.width * pixelRatio));
-    canvas.height = Math.max(1, Math.floor(viewport.height * pixelRatio));
-    canvas.style.width = `${Math.floor(viewport.width)}px`;
-    canvas.style.height = `${Math.floor(viewport.height)}px`;
-    const context = canvas.getContext("2d", { alpha: false });
+    // Render off-screen and swap in only when finished, so a cancelled or superseded render never
+    // leaves the visible canvas cleared.
+    const next = globalThis.document.createElement("canvas");
+    next.className = canvas.className.replace("is-ready", "").trim();
+    next.setAttribute("data-pdf-canvas", "");
+    next.setAttribute("aria-label", canvas.getAttribute("aria-label") ?? "");
+    next.width = Math.max(1, Math.floor(viewport.width * pixelRatio));
+    next.height = Math.max(1, Math.floor(viewport.height * pixelRatio));
+    next.style.width = `${Math.floor(viewport.width)}px`;
+    next.style.height = `${Math.floor(viewport.height)}px`;
+    const context = next.getContext("2d", { alpha: false });
     if (!context) throw new Error("Canvas rendering is unavailable.");
     pdfRenderTask = page.render({
       canvasContext: context,
@@ -964,7 +970,9 @@ async function hydratePdfPreview() {
     });
     await pdfRenderTask.promise;
     if (sequence !== pdfRenderSequence || !canvas.isConnected) return;
-    canvas.classList.add("is-ready");
+    next.classList.add("is-ready");
+    canvas.replaceWith(next);
+    canvas = next;
     root.querySelector("[data-pdf-loading]")?.remove();
     pdfRenderTask = null;
     page.cleanup();

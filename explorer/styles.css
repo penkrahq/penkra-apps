@@ -771,6 +771,7 @@ svg {
   font-variant-numeric: tabular-nums;
 }
 .pdf-canvas {
+  scrollbar-gutter: stable;
   min-width: 0;
   min-height: 0;
   flex: 1;
