@@ -1607,30 +1607,64 @@ root.addEventListener("pointerup", (event) => {
   localStorage.setItem("explorer.railWidth", String(Math.round(state.railWidth)));
 });
 
+let fileMenu = null;
+function closeFileMenu() {
+  fileMenu?.remove();
+  fileMenu = null;
+}
+window.addEventListener("pointerdown", (event) => {
+  if (fileMenu && !fileMenu.contains(event.target)) closeFileMenu();
+});
+window.addEventListener("blur", closeFileMenu);
+window.addEventListener("resize", closeFileMenu);
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeFileMenu();
+});
+
+// Explorer draws its own file menu. The host's native menu returns nothing for App tabs.
 root.addEventListener("contextmenu", (event) => {
   const target = event.target.closest?.("button[data-path]");
-  if (!target || target.disabled || !runtime.contextMenu?.show) return;
+  if (!target || target.disabled) return;
   event.preventDefault();
+  closeFileMenu();
   const entry = {
     kind: target.dataset.kind === "directory" ? "directory" : "file",
     relativePath: target.dataset.path ?? "",
   };
   const items = [
     { id: "open", label: "Open" },
-    { id: "show-in-finder", label: "Show in Finder", separatorBefore: true },
+    { id: "show-in-finder", label: "Show in Finder" },
     ...(state.location?.path ? [{ id: "trash", label: "Move to Trash", destructive: true }] : []),
   ];
-  void runtime.contextMenu
-    .show(items)
-    .then((action) => {
-      if (action === "open") return selectPath(entry.relativePath, true);
-      if (action === "show-in-finder") return showInFinder(entry);
-      if (action === "trash") return trashEntry(entry);
-    })
-    .catch((error) => {
-      state.error = friendlyError(error, "Explorer could not complete that file action.");
-      render();
+  const menu = globalThis.document.createElement("div");
+  menu.className = "file-menu";
+  menu.setAttribute("role", "menu");
+  for (const item of items) {
+    const button = globalThis.document.createElement("button");
+    button.setAttribute("role", "menuitem");
+    button.textContent = item.label;
+    if (item.destructive) button.className = "destructive";
+    button.addEventListener("click", () => {
+      closeFileMenu();
+      const run = async () => {
+        if (item.id === "open") return selectPath(entry.relativePath, true);
+        if (item.id === "show-in-finder") return showInFinder(entry);
+        if (item.id === "trash") return trashEntry(entry);
+      };
+      run().catch((error) => {
+        state.error = friendlyError(error, "Explorer could not complete that file action.");
+        render();
+      });
     });
+    menu.append(button);
+  }
+  globalThis.document.body.append(menu);
+  const x = Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 6);
+  const y = Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 6);
+  menu.style.left = `${Math.max(6, x)}px`;
+  menu.style.top = `${Math.max(6, y)}px`;
+  fileMenu = menu;
+  menu.querySelector("button")?.focus();
 });
 
 root.addEventListener("submit", (event) => {
